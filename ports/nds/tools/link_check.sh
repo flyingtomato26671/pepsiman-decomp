@@ -33,3 +33,9 @@ llvm-nm -u "$T"/*.o | grep " U " | awk '{print $2}' | sort -u > "$T/und"
 llvm-nm --defined-only "$T"/*.o | awk 'NF==3{print $3}' | sort -u > "$T/def"
 echo "undefined after the link (libnds, newlib, compiler runtime only is fine):"
 comm -23 "$T/und" "$T/def" | tr '\n' ' '; echo
+# a static test image for tools/emu/run.py
+if [ -n "${EMU:-}" ]; then
+  python3 -m ziglang cc -target thumb-linux-musleabi -mcpu=arm946e_s -static -nostartfiles \
+    -o "$T/game.elf" "$T"/*.o ports/nds/tools/emu/shim.c 2>&1 | head -5
+  echo "emu image: $T/game.elf"
+fi
