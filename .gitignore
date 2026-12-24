@@ -103,3 +103,9 @@ include/psyq
 # tools/objdiff_report.py (decomp.dev): generated, and objdiff-cli is fetched
 objdiff.json
 tools/objdiff-cli
+
+# DS port output
+ports/nds/build/
+ports/nds/*.nds
+ports/nds/*.elf
+ports/nds/psyz/
