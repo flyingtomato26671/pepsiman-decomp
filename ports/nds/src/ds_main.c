@@ -36,6 +36,7 @@ void dsPortLog(const char *fmt, va_list ap)
 
 int main(void)
 {
+    defaultExceptionHandler(); /* a crash prints pc, lr, the address and the registers */
     consoleDemoInit();
     videoSetMode(MODE_0_2D);
     setBackdropColor(RGB15(0, 0, 8));
