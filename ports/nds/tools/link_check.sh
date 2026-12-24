@@ -19,6 +19,7 @@ done
 for f in psyz/src/psyz/libgte.c psyz/src/psyz/libgte_sw_sqrt.c decomp/src/libgte/ratan.c decomp/src/libgte/msc02.c decomp/src/libc2/rand.c; do
   $ZC $PF -c "$PSYZ/$f" -o "$T/psyz_$(basename "$f").o" 2>"$T/err" || { echo "FAIL $f"; head -3 "$T/err"; fail=1; }
 done
+for f in ports/nds/src/pq_*.c; do $ZC $GF -I ports/nds/src -c "$f" -o "$T/$(basename "$f").o" 2>"$T/err" || { echo "FAIL $f"; head -5 "$T/err"; fail=1; }; done
 $ZC $GF -I ports/nds/src -c ports/nds/src/psyq_stubs.c -o "$T/stubs.o" 2>"$T/err" || { echo "FAIL stubs"; head -5 "$T/err"; fail=1; }
 $ZC $GF -I ports/nds/src -c ports/nds/src/ds_main.c -o "$T/ds_main.o" 2>/dev/null || true
 # globals the C defines: datagen leaves those to the C
@@ -33,9 +34,10 @@ llvm-nm -u "$T"/*.o | grep " U " | awk '{print $2}' | sort -u > "$T/und"
 llvm-nm --defined-only "$T"/*.o | awk 'NF==3{print $3}' | sort -u > "$T/def"
 echo "undefined after the link (libnds, newlib, compiler runtime only is fine):"
 comm -23 "$T/und" "$T/def" | tr '\n' ' '; echo
-# a static test image for tools/emu/run.py
+# a static test image for tools/emu/run.py (ds_disc.c and ds_main.c need libnds: the shim replaces them)
 if [ -n "${EMU:-}" ]; then
-  python3 -m ziglang cc -target thumb-linux-musleabi -mcpu=arm946e_s -static -nostartfiles \
-    -o "$T/game.elf" "$T"/*.o ports/nds/tools/emu/shim.c 2>&1 | head -5
+  rm -f "$T/ds_main.o" "$T/ds_disc.o"
+  python3 -m ziglang cc -target arm-linux-musleabi -mcpu=arm946e_s -static -w -fno-sanitize=undefined -O1 -Wl,-e,pepsi_main \
+    -o "$T/game.elf" "$T"/*.o ports/nds/tools/emu/shim.c 2>&1 | grep -v "^>>>\|warning" | head -5
   echo "emu image: $T/game.elf"
 fi

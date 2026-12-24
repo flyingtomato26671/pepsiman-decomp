@@ -1,6 +1,10 @@
 /* Host test only: the DS functions the game side calls, as no-ops. */
 #include <stdarg.h>
 void dsPortWaitVBlank(int n) { (void)n; }
+void dsDiscOpen(void) {}
+int dsDiscRead(int lba, int n, void *d) { (void)lba; (void)n; (void)d; return 1; }
+void dsDiscStats(unsigned *r, unsigned *s, int *l) { *r = *s = 0; *l = 0; }
+void dsPortFatal(const char *m) { (void)m; for (;;) ; }
 unsigned dsPortVBlankCount(void) { return 0; }
 void dsPortLog(const char *fmt, va_list ap) { (void)fmt; (void)ap; }
 

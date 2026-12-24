@@ -86,8 +86,12 @@ $(BUILDDIR)/psyz/%.o: $(PSYZ)/%.c
 	@mkdir -p $(dir $@)
 	$(CC) $(ARCH) -ffunction-sections -fdata-sections $(PSYZ_FLAGS) -MMD -MP -c -o $@ $<
 
-# the stand-ins for Psy-Q see the game's headers (compat first), like the game
+# the stand-ins for Psy-Q (psyq_stubs.c, pq_*.c) see the game's headers
+# (compat first), like the game; the other src/ files see libnds
 $(BUILDDIR)/ds/psyq_stubs.o: src/psyq_stubs.c
+	@mkdir -p $(dir $@)
+	$(CC) $(ARCH) $(GAME_FLAGS) -I src -MMD -MP -c -o $@ $<
+$(BUILDDIR)/ds/pq_%.o: src/pq_%.c
 	@mkdir -p $(dir $@)
 	$(CC) $(ARCH) $(GAME_FLAGS) -I src -MMD -MP -c -o $@ $<
 

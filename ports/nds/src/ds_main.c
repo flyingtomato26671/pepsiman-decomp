@@ -20,6 +20,9 @@ void dsPortWaitVBlank(int n)
     if ((s_vbl & 15) == 0) {
         printf("\x1b[4;0Hmode %-3u sub %-3u frame %-6u   \n", (unsigned)gGameMode, (unsigned)gSubStep, gFrameCount);
         printf("vbl %u\n", s_vbl);
+        unsigned r, sc; int l;
+        dsDiscStats(&r, &sc, &l);
+        printf("disc reads %u sectors %u last %d\n", r, sc, l);
         if (s_log[0])
             printf("text: %-24.24s\n", s_log);
     }

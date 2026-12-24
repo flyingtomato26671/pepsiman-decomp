@@ -107,19 +107,10 @@ void GsSortLine(GsLINE *line, GsOT *otp, u_short pri) {}
 int GsGetTimInfo(u_long *tim, GsIMAGE *im) { return 0; }
 void GsSortPoly(void) {}
 
-/* ---- CD: nothing on the disc yet (M3 reads the owner's files from the SD card) */
-int CdInit(void) { return 1; }
-int CdControl(u_char com, u_char *param, u_char *result) { return 0; }
-int CdControlB(u_char com, u_char *param, u_char *result) { return 0; }
-int CdControlF(u_char com, u_char *param) { return 0; }
-int CdSync(int mode, u_char *result) { return 0; }
+/* ---- CD: the disc image is read in pq_cd.c; the rest has nothing yet */
 int CdGetToc(CdlLOC *loc) { return 0; }
-CdlLOC *CdIntToPos(int i, CdlLOC *p) { return p; }
-int CdPosToInt(CdlLOC *p) { return 0; }
 int CdMix(CdlATV *vol) { return 1; }
-int CdRead(int sectors, u_long *buf, int mode) { return 0; }
 int CdRead2(long mode) { return 0; }
-int CdReadSync(int mode, u_char *result) { return 0; }
 CdlCB CdReadyCallback(CdlCB func) { return 0; }
 CdlFILE *CdSearchFile(CdlFILE *fp, char *name) { return 0; }
 void StSetRing(u_long *ring_addr, u_long ring_size1) {}
