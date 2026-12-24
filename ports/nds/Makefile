@@ -4,6 +4,8 @@
 export BLOCKSDS            ?= /opt/wonderful/thirdparty/blocksds/core
 export WONDERFUL_TOOLCHAIN ?= /opt/wonderful
 
+.DEFAULT_GOAL := all
+
 NAME           := pepsiman
 GAME_TITLE     := Pepsiman DS port
 GAME_SUBTITLE1 := work in progress
