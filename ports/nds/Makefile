@@ -35,6 +35,16 @@ CFLAGS := -std=gnu11 -O2 -g $(ARCH) -ffunction-sections -fdata-sections -specs=$
 LDFLAGS := $(ARCH) -L$(BLOCKSDS)/libs/libnds/lib -L$(BLOCKSDS)/libs/maxmod/lib -Wl,--gc-sections \
            -Wl,-Map,$(OUTPUT).map -Wl,--start-group -lmm9 -lnds9 -lc -Wl,--end-group -specs=$(SPECS)
 
+# The game's data, from the owner's own exe (never committed). Needs
+# disk/SLPS_017.62 (tools/extract_exe.py). Checks that both generated files assemble.
+GEN := $(BUILDDIR)/gen
+AS  := $(PREFIX)as
+.PHONY: gen
+gen:
+	cd ../.. && python3 -I ports/nds/tools/datagen.py --out ports/nds/$(GEN)
+	cd $(GEN) && $(AS) -mcpu=arm946e-s -mthumb -o psxdata.o psxdata.s && $(AS) -mcpu=arm946e-s -mthumb -o psxsyms.o psxsyms.s
+	@echo "gen OK: $(GEN)/psxdata.o $(GEN)/psxsyms.o"
+
 .PHONY: all clean
 all: $(OUTPUT).nds
 
