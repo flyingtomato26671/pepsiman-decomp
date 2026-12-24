@@ -273,7 +273,11 @@ void PlayMovie(char *name, CdlLOC *loc, s32 lastFrame, s16 height, s16 skippable
     ClearImage(&gMovieClearRect, 0, 0, 0);
     DrawSync(0);
     /* MATCHING: gStereo by address; retail reaches it `lui` only here. */
+#ifdef HOST_BUILD
+    if (gStereo) { /* the DS port: no PlayStation address to read */
+#else
     if (*(u8 *)0x80095AEE) {
+#endif
         atv.val2 = 80;
         atv.val0 = 80;
         atv.val3 = 0;
