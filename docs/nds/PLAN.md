@@ -16,6 +16,26 @@ all of them libgs (`GsSortObject4`, `GsInitCoordinate2`, `GsF_LIGHT`,
 already agree. So the game code needs no rewrite; the DS work is the
 platform layer.
 
+## What M1 found: the game's data is not in C
+
+`ports/nds/tools/host_check.sh PSYZ_DIR` now parses all 42 units with 0
+errors (compat headers in `ports/nds/compat/`: Sony's libgs layout, libpad,
+libapi, libmcrd, sys/file). `--link` lists what is still undefined: about
+400 symbols. About 150 are Psy-Q calls (Cd*, Ss*, Gs*, Pad*, Dec*, Lerp...),
+about 40 are overlay entry points, and the rest are **the game's globals and
+strings**, which the retail link places at fixed PlayStation addresses
+(`config/symbols.*`: ~800 data symbols, none in C). The initial values live
+in the user's `SLPS_017.62`, and some words in them are pointers into the
+PlayStation address space.
+
+So the port needs a host tool (`datagen`) that, from the user's own exe and
+the symbols file, writes the data image, a linker fragment giving each symbol
+its DS address, and a relocation list for the pointer words (data pointers
+shifted, function pointers resolved by symbol name). Nothing derived from the
+exe is committed. `ports/nds/tools/psxscan.py` measures how many such words
+there are and how many point exactly at a known symbol, before the format is
+fixed.
+
 ## Layers
 
 1. **Boot** (`ports/nds/src/ds_main.c`): libnds init, console on the
@@ -48,7 +68,9 @@ hot loops in ITCM, no texture-bank switching while the 3D engine renders.
 | | what | status |
 | --- | --- | --- |
 | M0 | boots, shows a banner on both screens | written, untested |
-| M1 | game's `main` runs on stubs, reaches the first menu text | |
+| M1a | whole game parses against the compat headers | done (0 errors) |
+| M1b | datagen: data image, symbol placement, relocations | next |
+| M1c | game's `main` runs on stubs, reaches the first menu text | |
 | M2 | libgs/libgpu to GX, untextured menu | |
 | M3 | converter: TIM to DS textures, menu textured | |
 | M4 | stage loading, player, camera | |
