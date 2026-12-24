@@ -1,24 +1,48 @@
-/* M0: boot layer for the Nintendo DS port. Nothing of the game yet. */
+/* DS boot layer. M1: runs the game's main() on stubs and shows its state. */
 #include <nds.h>
 #include <stdio.h>
+#include <stdarg.h>
+#include "ds_port.h"
+
+extern int pepsi_main(void); /* the game's main(), renamed at compile time */
+extern unsigned short gGameMode, gSubStep;
+extern unsigned int gFrameCount;
+
+static unsigned s_vbl;
+static char s_log[96];
+
+void dsPortWaitVBlank(int n)
+{
+    while (n-- > 0) {
+        swiWaitForVBlank();
+        s_vbl++;
+    }
+    if ((s_vbl & 15) == 0) {
+        printf("\x1b[4;0Hmode %-3u sub %-3u frame %-6u   \n", (unsigned)gGameMode, (unsigned)gSubStep, gFrameCount);
+        printf("vbl %u\n", s_vbl);
+        if (s_log[0])
+            printf("text: %-24.24s\n", s_log);
+    }
+}
+unsigned dsPortVBlankCount(void) { return s_vbl; }
+
+void dsPortLog(const char *fmt, va_list ap)
+{
+    char t[96];
+    vsnprintf(t, sizeof t, fmt, ap);
+    if (t[0] && t[0] != '\n')
+        snprintf(s_log, sizeof s_log, "%s", t);
+}
 
 int main(void)
 {
-    consoleDemoInit();            /* text console on the sub screen */
-    videoSetMode(MODE_0_2D);      /* main screen: cleared, no 3D yet */
+    consoleDemoInit();
+    videoSetMode(MODE_0_2D);
     setBackdropColor(RGB15(0, 0, 8));
-
-    printf("Pepsiman DS port\n");
-    printf("M0: boot layer\n\n");
-    printf("game main(): not linked yet\n");
-
-    int frame = 0;
-    for (;;) {
+    printf("Pepsiman DS port\nM1: game main() on stubs\n");
+    pepsi_main();
+    printf("main() returned\n");
+    for (;;)
         swiWaitForVBlank();
-        scanKeys();
-        if ((frame++ & 63) == 0) {
-            printf("\x1b[6;0Hframe %d keys %04x   ", frame, (unsigned)keysHeld());
-        }
-    }
     return 0;
 }

@@ -1,0 +1,15 @@
+diff --git a/psyz/src/psyz/libgte.c b/psyz/src/psyz/libgte.c
+index 764e7b5..9d67973 100644
+--- a/psyz/src/psyz/libgte.c
++++ b/psyz/src/psyz/libgte.c
+@@ -2512,6 +2512,10 @@ void Psyz_GteLcir(void) {
+ }
+ void Psyz_GteNclip(void) { NCLIP(); }
+ 
++/* Pepsiman DS port: the two the game calls that psyz leaves out. */
++void gte_dpct(void) { DPCT(0x0F8002A); }
++void gte_ncct(void) { NCCT(0x118043F); }
++
+ #define RT_MUL(v, t1, t2, t3)                                                  \
+     do {                                                                       \
+         FLAG = 0;                                                              \

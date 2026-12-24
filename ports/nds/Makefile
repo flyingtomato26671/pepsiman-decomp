@@ -11,8 +11,19 @@ GAME_SUBTITLE2 :=
 
 BUILDDIR := build
 OUTPUT   := $(BUILDDIR)/$(NAME)
-SRCS     := $(wildcard src/*.c)
-OBJS     := $(patsubst src/%.c,$(BUILDDIR)/%.o,$(SRCS))
+ROOT     := ../..
+PSYZ     := psyz
+GEN      := $(BUILDDIR)/gen
+
+# The DS layer, the game's own C (src/ and the overlays), psyz's pieces
+DS_SRCS   := $(wildcard src/*.c)
+GAME_SRCS := $(sort $(wildcard $(ROOT)/src/*.c))  # overlays: M3
+PSYZ_SRCS := $(PSYZ)/psyz/src/psyz/libgte.c $(PSYZ)/psyz/src/psyz/libgte_sw_sqrt.c \
+             $(PSYZ)/decomp/src/libgte/ratan.c $(PSYZ)/decomp/src/libgte/msc02.c $(PSYZ)/decomp/src/libc2/rand.c
+OBJS := $(patsubst src/%.c,$(BUILDDIR)/ds/%.o,$(DS_SRCS)) \
+        $(patsubst $(ROOT)/src/%.c,$(BUILDDIR)/game/%.o,$(GAME_SRCS)) \
+        $(patsubst $(PSYZ)/%.c,$(BUILDDIR)/psyz/%.o,$(PSYZ_SRCS)) \
+        $(GEN)/psxdata.o
 
 ARM7ELF   ?= $(BLOCKSDS)/sys/arm7/main_core/arm7_maxmod.elf
 GAME_ICON ?= $(BLOCKSDS)/sys/icon.gif
@@ -33,17 +44,50 @@ CFLAGS := -std=gnu11 -O2 -g $(ARCH) -ffunction-sections -fdata-sections -specs=$
           -I$(BLOCKSDS)/libs/libnds/include -I$(BLOCKSDS)/libs/maxmod/include -Wall -Wno-unused
 
 LDFLAGS := $(ARCH) -L$(BLOCKSDS)/libs/libnds/lib -L$(BLOCKSDS)/libs/maxmod/lib -Wl,--gc-sections \
-           -Wl,-Map,$(OUTPUT).map -Wl,--start-group -lmm9 -lnds9 -lc -Wl,--end-group -specs=$(SPECS)
+           -Wl,-Map,$(OUTPUT).map -Wl,--start-group -lmm9 -lnds9 -lc -lgcc -Wl,--end-group -specs=$(SPECS)
 
-# The game's data, from the owner's own exe (never committed). Needs
-# disk/SLPS_017.62 (tools/extract_exe.py). Checks that both generated files assemble.
-GEN := $(BUILDDIR)/gen
-AS  := $(PREFIX)as
+# The game's data, from the owner's own exe (never committed): needs
+# disk/SLPS_017.62 (tools/extract_exe.py). The globals the game's own C defines
+# are listed first (cdefs.txt); datagen defines the rest and points the data's
+# pointers at the C ones.
+NM := $(PREFIX)nm
+AS := $(PREFIX)as
+CODE_OBJS := $(filter-out $(GEN)/%,$(OBJS))
+
+$(GEN)/cdefs.txt: $(CODE_OBJS)
+	@mkdir -p $(GEN)
+	$(NM) -S --defined-only $(CODE_OBJS) | awk 'NF==4 && $$3 ~ /^[A-Z]$$/ {print $$4, $$2}' > $@
+
+$(GEN)/psxdata.s: $(GEN)/cdefs.txt tools/datagen.py $(ROOT)/config/symbols.slps01762.pepsiman.txt
+	cd $(ROOT) && python3 -I ports/nds/tools/datagen.py --out ports/nds/$(GEN) --cdefs ports/nds/$(GEN)/cdefs.txt
+
+$(GEN)/psxdata.o: $(GEN)/psxdata.s
+	cd $(GEN) && $(AS) -mcpu=arm946e-s -mthumb -o psxdata.o psxdata.s
+
 .PHONY: gen
-gen:
-	cd ../.. && python3 -I ports/nds/tools/datagen.py --out ports/nds/$(GEN)
-	cd $(GEN) && $(AS) -mcpu=arm946e-s -mthumb -o psxdata.o psxdata.s && $(AS) -mcpu=arm946e-s -mthumb -o psxsyms.o psxsyms.s
-	@echo "gen OK: $(GEN)/psxdata.o $(GEN)/psxsyms.o"
+gen: $(GEN)/psxdata.o
+	@echo "gen OK: $(GEN)/psxdata.o"
+
+GAME_FLAGS := -std=gnu89 -w -O2 -D__psyz -DHOST_BUILD -I compat -I $(ROOT)/include -I $(PSYZ)/psyz/include -I $(ROOT)/src \
+              -Wno-incompatible-pointer-types -Wno-int-conversion -Wno-implicit-function-declaration -Wno-return-mismatch
+PSYZ_FLAGS := -std=gnu11 -w -O2 -D__psyz -I $(PSYZ)/psyz/include -I $(PSYZ)/psyz/src -I $(PSYZ)/psyz/src/psyz \
+              -I $(PSYZ)/decomp/include -I $(PSYZ)/decomp/src
+
+# the game's main() is the DS program's pepsi_main()
+$(BUILDDIR)/game/main.o: GAME_EXTRA := -Dmain=pepsi_main
+
+$(BUILDDIR)/game/%.o: $(ROOT)/src/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(ARCH) -ffunction-sections -fdata-sections $(GAME_FLAGS) $(GAME_EXTRA) -MMD -MP -c -o $@ $<
+
+$(BUILDDIR)/psyz/%.o: $(PSYZ)/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(ARCH) -ffunction-sections -fdata-sections $(PSYZ_FLAGS) -MMD -MP -c -o $@ $<
+
+# the stand-ins for Psy-Q see the game's headers (compat first), like the game
+$(BUILDDIR)/ds/psyq_stubs.o: src/psyq_stubs.c
+	@mkdir -p $(dir $@)
+	$(CC) $(ARCH) $(GAME_FLAGS) -I src -MMD -MP -c -o $@ $<
 
 .PHONY: all clean
 all: $(OUTPUT).nds
@@ -56,7 +100,7 @@ $(OUTPUT).elf: $(OBJS)
 	@echo "  LD      $@"
 	$(CC) -o $@ $(OBJS) $(LDFLAGS)
 
-$(BUILDDIR)/%.o: src/%.c
+$(BUILDDIR)/ds/%.o: src/%.c
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
 

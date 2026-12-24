@@ -69,9 +69,26 @@ hot loops in ITCM, no texture-bank switching while the 3D engine renders.
 | --- | --- | --- |
 | M0 | boots, shows a banner on both screens | written, untested |
 | M1a | whole game parses against the compat headers | done (0 errors) |
-| M1b | datagen: data image, symbol placement, relocations | next |
-| M1c | game's `main` runs on stubs, reaches the first menu text | |
+| M1b | datagen: data image, symbol placement, relocations | done, assembles |
+| M1c | resident game links on the DS with Psy-Q stubs; `main()` runs and shows its state | written, links on the host cross-compiler, untested on hardware |
+| M1d | overlays: each overlay's functions renamed per overlay, entry points through the active overlay; overlay data from the disc files | next |
 | M2 | libgs/libgpu to GX, untextured menu | |
 | M3 | converter: TIM to DS textures, menu textured | |
 | M4 | stage loading, player, camera | |
 | M5 | audio | |
+
+## Overlays (found in M1c)
+
+Every overlay C file defines the same names (`StepStageFrame`...) because the
+retail overlays all load at one address, and `FUNC_ALIAS` gives each its
+entry points. The resident code calls those at fixed addresses. On the DS all
+overlays are linked in, so M1d renames each overlay object's own globals with
+a per-overlay prefix and generates trampolines for the resident entry points
+that jump to the loaded overlay's copy. Overlay data comes from the owner's
+overlay files. M1c builds the resident units only.
+
+## Checking without hardware
+
+`ports/nds/tools/link_check.sh` cross-compiles everything the build uses with
+zig cc (`pip install ziglang`) for ARM, runs datagen and lists the symbols
+still undefined; only libnds, libc and compiler-runtime names may remain.

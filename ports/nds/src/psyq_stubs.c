@@ -1,0 +1,208 @@
+/* Psy-Q on the DS, stage M1: the calls the game makes that have no DS
+ * implementation yet. Each is either a working minimum or a stub that says
+ * "nothing there"; the real ones replace them one by one (libgs/libgpu in M2,
+ * CD from the SD card in M3, sound in M5). Written against psyz's headers. */
+#include <stdarg.h>
+#include <string.h>
+#include "common.h"
+#include "libapi.h"
+#include "libcd.h"
+#include "libetc.h"
+#include "libgpu.h"
+#include "libgs.h"
+#include "libmcrd.h"
+#include "libpress.h"
+#include "libsnd.h"
+#include "ds_port.h"
+
+s32 ClipF; /* a word of libgte's clipf object, used as a variable */
+
+/* ---- frame and time ---------------------------------------------------- */
+int VSync(int mode)
+{
+    if (mode >= 0) /* >0: wait that many vblanks, 0: wait one, <0 / 1: count */
+        dsPortWaitVBlank(mode > 1 ? mode : 1);
+    return (int)dsPortVBlankCount();
+}
+int DrawSync(int mode) { return 0; }
+void SetDispMask(int mask) {}
+int ResetCallback(void) { return 0; }
+
+/* ---- libgpu bits the game calls directly ------------------------------- */
+u_short GetTPage(int tp, int abr, int x, int y)
+{
+    return (u_short)(((tp & 3) << 7) | ((abr & 3) << 5) | ((y & 0x100) >> 4) | ((x & 0x3ff) >> 6) | ((y & 0x200) << 2));
+}
+void AddPrim(void *ot, void *p) { addPrim(ot, p); }
+void SetPolyF4(POLY_F4 *p) { setPolyF4(p); }
+void SetSemiTrans(void *p, int abe) { setSemiTrans(p, abe); }
+void SetDrawStp(DR_STP *p, int stp)
+{
+    p->code[0] = 0xe6000000u | (stp ? 1 : 0) | 2;
+    setlen(p, 1);
+}
+int ClearImage(RECT *rect, u_char r, u_char g, u_char b) { return 0; }
+int LoadImage(RECT *rect, u_long *p) { return 0; }
+int MoveImage(RECT *rect, int x, int y) { return 0; }
+DISPENV *PutDispEnv(DISPENV *env) { return env; }
+DRAWENV *PutDrawEnv(DRAWENV *env) { return env; }
+DRAWENV *GetDrawEnv(DRAWENV *env) { return env; }
+DISPENV *SetDefDispEnv(DISPENV *env, int x, int y, int w, int h)
+{
+    memset(env, 0, sizeof *env);
+    env->disp.x = x; env->disp.y = y; env->disp.w = w; env->disp.h = h;
+    return env;
+}
+DRAWENV *SetDefDrawEnv(DRAWENV *env, int x, int y, int w, int h)
+{
+    memset(env, 0, sizeof *env);
+    env->clip.x = x; env->clip.y = y; env->clip.w = w; env->clip.h = h;
+    return env;
+}
+void SetDrawEnv(DR_ENV *dr_env, DRAWENV *env) {}
+
+/* ---- debug font: collected, shown on the sub screen -------------------- */
+int FntOpen(int x, int y, int w, int h, int isbg, int n) { return 0; }
+void FntLoad(int tx, int ty) {}
+int FntPrint(const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    dsPortLog(fmt, ap);
+    va_end(ap);
+    return 0;
+}
+u_long *FntFlush(int id) { return 0; }
+
+/* ---- libgs: M2 -------------------------------------------------------- */
+static int s_buff;
+void GsInitGraph(unsigned short x, unsigned short y, unsigned short intmode, unsigned short dith, unsigned short varmmode) {}
+void GsDefDispBuff(unsigned short x0, unsigned short y0, unsigned short x1, unsigned short y1) {}
+int GsGetActiveBuff(void) { return s_buff; }
+void GsSetWorkBase(PACKET *p) { GsOUT_PACKET_P = p; }
+void GsSwapDispBuff(void) { s_buff ^= 1; PSDIDX = s_buff; }
+void GsClearOt(unsigned short offset, unsigned short point, GsOT *otp) {}
+void GsSortClear(unsigned char r, unsigned char g, unsigned char b, GsOT *otp) {}
+void GsDrawOt(GsOT *ot) {}
+void GsSortOt(GsOT *ot, GsOT *newot) {}
+void GsInit3D(void) {}
+void GsInitCoordinate2(GsCOORDINATE2 *super, GsCOORDINATE2 *base) {}
+void GsGetLs(GsCOORDINATE2 *coord, MATRIX *m) {}
+void GsGetLw(GsCOORDINATE2 *coord, MATRIX *m) {}
+void GsGetLws(GsCOORDINATE2 *coord, MATRIX *lw, MATRIX *ls) {}
+void GsSetRefView2(GsRVIEW2 *pv) {}
+void GsSetRefView2L(GsRVIEW2 *pv) {}
+void GsSetLsMatrix(MATRIX *mp) {}
+void GsSetLightMatrix(MATRIX *mp) {}
+void GsSetAmbient(long r, long g, long b) {}
+void GsSetFlatLight(int id, GsF_LIGHT *light) {}
+void GsSetFogParam(GsFOGPARAM *fogp) {}
+void GsSetProjection(long h) {}
+void GsSetLightMode(int mode) {}
+void GsMapModelingData(u_long *base) {}
+void GsLinkObject4(u_long objnum, GsDOBJ2 *objp, int n) {}
+void GsSortObject4(GsDOBJ2 *objp, GsOT *otp, int shift, u_long *scratch) {}
+void GsSortObject4J(GsDOBJ2 *objp, GsOT *otp, int shift, u_long *scratch) {}
+void GsSortLine(GsLINE *line, GsOT *otp, u_short pri) {}
+int GsGetTimInfo(u_long *tim, GsIMAGE *im) { return 0; }
+void GsSortPoly(void) {}
+
+/* ---- CD: nothing on the disc yet (M3 reads the owner's files from the SD card) */
+int CdInit(void) { return 1; }
+int CdControl(u_char com, u_char *param, u_char *result) { return 0; }
+int CdControlB(u_char com, u_char *param, u_char *result) { return 0; }
+int CdControlF(u_char com, u_char *param) { return 0; }
+int CdSync(int mode, u_char *result) { return 0; }
+int CdGetToc(CdlLOC *loc) { return 0; }
+CdlLOC *CdIntToPos(int i, CdlLOC *p) { return p; }
+int CdPosToInt(CdlLOC *p) { return 0; }
+int CdMix(CdlATV *vol) { return 1; }
+int CdRead(int sectors, u_long *buf, int mode) { return 0; }
+int CdRead2(long mode) { return 0; }
+int CdReadSync(int mode, u_char *result) { return 0; }
+CdlCB CdReadyCallback(CdlCB func) { return 0; }
+CdlFILE *CdSearchFile(CdlFILE *fp, char *name) { return 0; }
+void StSetRing(u_long *ring_addr, u_long ring_size1) {}
+void StUnSetRing(void) {}
+void StSetStream(u_long mode, u_long start_frame, u_long end_frame, void (*func1)(), void (*func2)()) {}
+u_long StFreeRing(u_long *base) { return 0; }
+u_long StGetNext(u_long **addr, u_long **header) { return 1; }
+void StCdInterrupt(void) {}
+void DecDCTReset(int mode) {}
+void DecDCTin(u_long *runlevel, int mode) {}
+void DecDCTout(u_long *cell, int size) {}
+DecDCCb DecDCToutCallback(DecDCCb func) { return 0; }
+int DecDCTvlc(u_long *bs, u_long *buf) { return 0; }
+
+/* ---- events ----------------------------------------------------------- */
+long OpenEvent(unsigned long desc, long spec, long mode, long (*func)()) { return 1; }
+long CloseEvent(long event) { return 1; }
+long EnableEvent(long event) { return 1; }
+long DisableEvent(long event) { return 1; }
+long TestEvent(long event) { return 0; }
+
+/* ---- pad: M1 has none (libnds keys arrive in M2) ----------------------- */
+void ChangeClearPAD(long val) {}
+void PadInitDirect(unsigned char *pad1, unsigned char *pad2) {}
+void PadStartCom(void) {}
+int PadGetState(int port) { return 0; }
+int PadInfoMode(int port, int term, int offs) { return 0; }
+void PadSetAct(int port, unsigned char *data, int len) {}
+int PadSetActAlign(int port, char *data) { return 0; }
+int PadSetMainMode(int port, int offs, int lock) { return 0; }
+
+/* ---- memory card: no card ---------------------------------------------- */
+void InitCARD(long val) {}
+long StartCARD(void) { return 1; }
+void _bu_init(void) {}
+long _card_clear(long chan) { return 0; }
+long _card_info(long chan) { return 0; }
+long _card_load(long chan) { return 0; }
+void MemCardInit(long val) {}
+void MemCardStart(void) {}
+long MemCardSync(long mode, long *cmds, long *result) { if (result) *result = 0; return 1; }
+long MemCardAccept(long chan) { return 0; }
+long MemCardExist(long chan) { return 0; }
+long MemCardFormat(long chan) { return 0; }
+long MemCardCreateFile(long chan, char *file, long blocks) { return 0; }
+long MemCardReadFile(long chan, char *file, unsigned long *adrs, long offset, long bytes) { return 0; }
+long MemCardWriteFile(long chan, char *file, unsigned long *adrs, long offset, long bytes) { return 0; }
+struct DIRENTRY *firstfile(char *name, struct DIRENTRY *dir) { return 0; }
+struct DIRENTRY *nextfile(struct DIRENTRY *dir) { return 0; }
+long erase(char *name) { return 0; }
+long format(char *fs) { return 0; }
+
+/* ---- sound: silent ------------------------------------------------------ */
+void SsInit(void) {}
+void SsStart(void) {}
+void SsSetTableSize(char *table, short s_max, short t_max) {}
+void SsSetTickMode(long tick_mode) {}
+void SsSetMVol(short voll, short volr) {}
+void SsSetRVol(short voll, short volr) {}
+void SsSetStereo(void) {}
+void SsSetMono(void) {}
+void SsSetSerialAttr(char s_num, char attr, char mode) {}
+void SsSetSerialVol(char s_num, short voll, short volr) {}
+void SsUtReverbOn(void) {}
+void SsUtSetReverbDepth(short ldepth, short rdepth) {}
+short SsUtSetReverbType(short type) { return 0; }
+short SsVabOpenHead(u_char *addr, short vabid) { return 0; }
+short SsVabTransBody(u_char *addr, short vabid) { return 0; }
+short SsVabTransCompleted(short immediateFlag) { return 1; }
+void SsVabClose(short vab_id) {}
+short SsSeqOpen(u_long *addr, short vab_id) { return 0; }
+void SsSeqPlay(short a, char play_mode, short l_count) {}
+void SsSeqStop(short a) {}
+void SsSeqClose(short a) {}
+void SsSeqSetVol(short a, short voll, short volr) {}
+short SsIsEos(short access_num, short seq_num) { return 1; }
+
+/* ---- C library bits Sony's libc had ------------------------------------ */
+/* memcpy, memset, strcpy, open/read/write... come from newlib */
+
+/* ---- what psyz's libgte expects from its platform ---------------------- */
+unsigned char Psyz_Scratchpad[256 * sizeof(u_long)];
+void PS1_EnterCriticalSection(void) {}
+void PS1_ExitCriticalSection(void) {}
+void psyz_log(unsigned int level, const char *file, unsigned int line, const char *func, const char *fmt, ...) {}
+void StepStageFrame2_1(void) {} /* overlay entry (M3) */

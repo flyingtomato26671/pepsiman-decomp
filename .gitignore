@@ -108,4 +108,4 @@ tools/objdiff-cli
 ports/nds/build/
 ports/nds/*.nds
 ports/nds/*.elf
-ports/nds/psyz/
+ports/nds/psyz
