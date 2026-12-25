@@ -1,6 +1,7 @@
 /* DS boot layer. M1: runs the game's main() on stubs and shows its state. */
 #include <nds.h>
 #include <stdio.h>
+#include <string.h>
 #include <stdarg.h>
 #include "ds_port.h"
 
@@ -13,6 +14,39 @@ static unsigned char s_timInfo[64] __attribute__((aligned(4)));
 
 extern volatile unsigned g_dsStage;
 static unsigned s_vbl;
+static uint8_t *s_pad; /* the game's pad buffer: two ports of 0x22 bytes (PadInitDirect) */
+
+void dsPadSetBuffer(uint8_t *buf) { s_pad = buf; }
+
+/* DS keys -> a PlayStation digital pad: byte 2/3 are the buttons, active low */
+static void dsPadPoll(void)
+{
+    unsigned k, b2 = 0xFF, b3 = 0xFF;
+    uint8_t *p = s_pad;
+    if (!p)
+        return;
+    scanKeys();
+    k = keysHeld();
+    if (k & KEY_SELECT) b2 &= ~0x01;
+    if (k & KEY_START)  b2 &= ~0x08;
+    if (k & KEY_UP)     b2 &= ~0x10;
+    if (k & KEY_RIGHT)  b2 &= ~0x20;
+    if (k & KEY_DOWN)   b2 &= ~0x40;
+    if (k & KEY_LEFT)   b2 &= ~0x80;
+    if (k & KEY_L)      b3 &= ~0x04; /* L1 */
+    if (k & KEY_R)      b3 &= ~0x08; /* R1 */
+    if (k & KEY_X)      b3 &= ~0x10; /* triangle */
+    if (k & KEY_A)      b3 &= ~0x20; /* circle */
+    if (k & KEY_B)      b3 &= ~0x40; /* cross */
+    if (k & KEY_Y)      b3 &= ~0x80; /* square */
+    p[0] = 0;
+    p[1] = 0x41; /* digital pad, 2 words */
+    p[2] = b2;
+    p[3] = b3;
+    p[4] = p[5] = p[6] = p[7] = 0x80;
+    memset(p + 0x22, 0xFF, 0x22); /* port 2: nothing connected */
+}
+
 static char s_log[96];
 
 void dsPortWaitVBlank(int n)
@@ -20,6 +54,7 @@ void dsPortWaitVBlank(int n)
     while (n-- > 0) {
         swiWaitForVBlank();
         s_vbl++;
+        dsPadPoll();
     }
     if ((s_vbl & 15) == 0) {
         printf("\x1b[4;0Hmode %-3u sub %-3u frame %-6u   \n", (unsigned)gGameMode, (unsigned)gSubStep, gFrameCount);

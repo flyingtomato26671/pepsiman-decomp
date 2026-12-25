@@ -182,12 +182,12 @@ long TestEvent(long event) { return 0; }
 
 /* ---- pad: M1 has none (libnds keys arrive in M2) ----------------------- */
 void ChangeClearPAD(long val) {}
-void PadInitDirect(unsigned char *pad1, unsigned char *pad2) {}
+void PadInitDirect(unsigned char *pad1, unsigned char *pad2) { dsPadSetBuffer(pad1); }
 void PadStartCom(void) {}
-int PadGetState(int port) { return 0; }
+int PadGetState(int port) { return port == 0 ? 6 : 0; } /* stable */
 int PadInfoMode(int port, int term, int offs) { return 0; }
 void PadSetAct(int port, unsigned char *data, int len) {}
-int PadSetActAlign(int port, char *data) { return 0; }
+int PadSetActAlign(int port, char *data) { return 1; }
 int PadSetMainMode(int port, int offs, int lock) { return 0; }
 
 /* ---- memory card: no card ---------------------------------------------- */
