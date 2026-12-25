@@ -46,7 +46,7 @@ int main(void)
     /* bottom screen console on bank H: banks A-E belong to the 3D engine */
     videoSetModeSub(MODE_0_2D);
     vramSetBankH(VRAM_H_SUB_BG);
-    consoleInit(NULL, 0, BgType_Text4bpp, BgSize_T_256x256, 31, 0, false, true);
+    consoleInit(NULL, 0, BgType_Text4bpp, BgSize_T_256x256, 8, 0, false, true);
     dsGxInit(); /* top screen: the 3D engine */
     gTimInfo = (int)s_timInfo;
     printf("Pepsiman DS port\nM1: game main() on stubs\n");
