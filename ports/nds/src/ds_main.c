@@ -7,6 +7,9 @@
 extern int pepsi_main(void); /* the game's main(), renamed at compile time */
 extern unsigned short gGameMode, gSubStep;
 extern unsigned int gFrameCount;
+extern int gTimInfo; /* the game reads a TimInfo through this word; it is 0 on the PlayStation,
+                      * which makes the struct live at address 0 (kernel scratch) */
+static unsigned char s_timInfo[64] __attribute__((aligned(4)));
 
 static unsigned s_vbl;
 static char s_log[96];
@@ -43,6 +46,7 @@ int main(void)
     consoleDemoInit();
     videoSetMode(MODE_0_2D);
     setBackdropColor(RGB15(0, 0, 8));
+    gTimInfo = (int)s_timInfo;
     printf("Pepsiman DS port\nM1: game main() on stubs\n");
     pepsi_main();
     printf("main() returned\n");
