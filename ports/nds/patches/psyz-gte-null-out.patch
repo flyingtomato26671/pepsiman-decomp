@@ -1,0 +1,141 @@
+--- a/psyz/src/psyz/libgte.c
++++ b/psyz/src/psyz/libgte.c
+@@ -2903,7 +2903,7 @@
+     v1->vx = MAC1;
+     v1->vy = MAC2;
+     v1->vz = MAC3;
+-    *flag = (int)FLAG;
++    if (flag) *flag = (int)FLAG;
+ }
+ 
+ void ApplyMatrix(MATRIX* m, SVECTOR* v0, VECTOR* v1) {
+@@ -2962,8 +2962,8 @@
+     ir0 = IR0;
+     z = SZ3 >> 2;
+     *(unsigned int*)sxy = s;
+-    *p = ir0;
+-    *flag = (int)fl;
++    if (p) *p = ir0;
++    if (flag) *flag = (int)fl;
+     return z;
+ }
+ 
+@@ -2982,8 +2982,8 @@
+     *(unsigned int*)sxy0 = s0;
+     *(unsigned int*)sxy1 = s1;
+     *(unsigned int*)sxy2 = s2;
+-    *p = ir0;
+-    *flag = (int)fl;
++    if (p) *p = ir0;
++    if (flag) *flag = (int)fl;
+     return z;
+ }
+ 
+@@ -2993,7 +2993,7 @@
+     int flag1, flag2;
+     RotTransPers3(v0, v1, v2, sxy0, sxy1, sxy2, p, &flag1);
+     RotTransPers(v3, sxy3, p, &flag2);
+-    *flag = flag1 | flag2;
++    if (flag) *flag = flag1 | flag2;
+     return SZ3 >> 2;
+ }
+ 
+@@ -3013,8 +3013,8 @@
+     *(unsigned int*)sxy0 = s0;
+     *(unsigned int*)sxy1 = s1;
+     *(unsigned int*)sxy2 = s2;
+-    *flag = (int)fl;
+-    *p = ir0;
++    if (flag) *flag = (int)fl;
++    if (p) *p = ir0;
+     return otz;
+ }
+ 
+@@ -3038,8 +3038,8 @@
+     *(unsigned int*)sxy1 = s1;
+     *(unsigned int*)sxy2 = s2;
+     *(unsigned int*)sxy3 = s3;
+-    *p = ir0;
+-    *flag = (int)(fl1 | fl2);
++    if (p) *p = ir0;
++    if (flag) *flag = (int)(fl1 | fl2);
+     return otz;
+ }
+ 
+@@ -3055,15 +3055,15 @@
+     if (MAC0 > 0) {
+         int ir0 = IR0;
+         AVSZ3();
+-        *flag = (int)fl;
++        if (flag) *flag = (int)fl;
+         *(unsigned int*)sxy0 = s0;
+         *(unsigned int*)sxy1 = s1;
+         *(unsigned int*)sxy2 = s2;
+-        *p = ir0;
+-        *otz = OTZ;
++        if (p) *p = ir0;
++        if (otz) *otz = OTZ;
+         return MAC0;
+     }
+-    *flag = (int)fl;
++    if (flag) *flag = (int)fl;
+     return MAC0;
+ }
+ 
+@@ -3088,12 +3088,12 @@
+         *(unsigned int*)sxy1 = s1;
+         *(unsigned int*)sxy2 = s2;
+         *(unsigned int*)sxy3 = s3;
+-        *p = ir0;
+-        *flag = (int)(fl1 | fl2);
+-        *otz = OTZ;
++        if (p) *p = ir0;
++        if (flag) *flag = (int)(fl1 | fl2);
++        if (otz) *otz = OTZ;
+         return MAC0;
+     }
+-    *flag = (int)fl1;
++    if (flag) *flag = (int)fl1;
+     return MAC0;
+ }
+ 
+@@ -3117,13 +3117,13 @@
+     } else {
+         z = SZ3 >> 2;
+     }
+-    *flag = (int)fl;
++    if (flag) *flag = (int)fl;
+     *opz = op;
+     *sxy0 = s0;
+     *sxy1 = s1;
+     *sxy2 = s2;
+-    *p = ir0;
+-    *otz = z;
++    if (p) *p = ir0;
++    if (otz) *otz = z;
+ }
+ 
+ void Psyz_GteRotNclip3(
+@@ -3150,9 +3150,9 @@
+     Psyz_GteLdRgb(rgb);
+     NCDS(0x0E80413);
+     *sxy = s;
+-    *flag = (int)fl;
++    if (flag) *flag = (int)fl;
+     Psyz_GteStRgb(out);
+-    *otz = SZ3 >> 2;
++    if (otz) *otz = SZ3 >> 2;
+ }
+ 
+ static inline void rot_color3(
+@@ -3188,8 +3188,8 @@
+     *sxy1 = s1;
+     *sxy2 = s2;
+     Psyz_GteStRgb3(out0, out1, out2);
+-    *flag = (int)fl;
+-    *otz = z;
++    if (flag) *flag = (int)fl;
++    if (otz) *otz = z;
+     if (nclip_average) {
+         *opz = op;
+     }
