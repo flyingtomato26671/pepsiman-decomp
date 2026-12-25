@@ -10,4 +10,9 @@ void dsPortFatal(const char *msg);
 void dsDiscOpen(void);
 int dsDiscRead(int lba, int sectors, void *dst);
 void dsDiscStats(unsigned *reads, unsigned *sectors, int *lastLba);
+void dsGxInit(void);
+void dsGxSetClear(int r, int g, int b);
+void dsGxSetOffset(int x, int y);
+unsigned dsGxPrims(void);
+void dsGxDrawOt(const unsigned *org, unsigned n);
 #endif

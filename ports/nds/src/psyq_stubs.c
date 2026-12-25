@@ -81,10 +81,30 @@ void GsDefDispBuff(unsigned short x0, unsigned short y0, unsigned short x1, unsi
 int GsGetActiveBuff(void) { return s_buff; }
 void GsSetWorkBase(PACKET *p) { GsOUT_PACKET_P = p; }
 void GsSwapDispBuff(void) { s_buff ^= 1; PSDIDX = s_buff; }
-void GsClearOt(unsigned short offset, unsigned short point, GsOT *otp) {}
-void GsSortClear(unsigned char r, unsigned char g, unsigned char b, GsOT *otp) {}
-void GsDrawOt(GsOT *ot) {}
-void GsSortOt(GsOT *ot, GsOT *newot) {}
+/* Sony's ordering table: 1 << length 4-byte tags, org[0] ends the chain, org[i] -> org[i-1];
+ * the drawing starts at org[n-1] (the farthest). Addresses are the low 24 bits (main RAM). */
+void GsClearOt(unsigned short offset, unsigned short point, GsOT *otp)
+{
+    u_long *t = (u_long *)otp->org;
+    unsigned n = 1u << otp->length, i;
+    otp->offset = offset;
+    otp->point = point;
+    t[0] = 0xFFFFFF;
+    for (i = 1; i < n; i++)
+        t[i] = (u_long)&t[i - 1] & 0xFFFFFF;
+    otp->tag = (GsOT_TAG *)&t[n - 1];
+}
+void GsSortClear(unsigned char r, unsigned char g, unsigned char b, GsOT *otp) { dsGxSetClear(r, g, b); }
+void GsDrawOt(GsOT *ot) { dsGxDrawOt((const unsigned *)ot->org, 1u << ot->length); }
+/* the sub table's whole chain is drawn at depth `point` of the main one */
+void GsSortOt(GsOT *ot, GsOT *newot)
+{
+    u_long *s = (u_long *)ot->org, *m = (u_long *)newot->org;
+    unsigned n = 1u << ot->length;
+    s[0] = (s[0] & 0xFF000000) | (m[newot->point] & 0xFFFFFF);
+    m[newot->point] = (m[newot->point] & 0xFF000000) | ((u_long)&s[n - 1] & 0xFFFFFF);
+    newot->tag = (GsOT_TAG *)&m[newot->length ? (1u << newot->length) - 1 : 0];
+}
 void GsInit3D(void) {}
 void GsInitCoordinate2(GsCOORDINATE2 *super, GsCOORDINATE2 *base) {}
 void GsGetLs(GsCOORDINATE2 *coord, MATRIX *m) {}
@@ -97,7 +117,7 @@ void GsSetLightMatrix(MATRIX *mp) {}
 void GsSetAmbient(long r, long g, long b) {}
 void GsSetFlatLight(int id, GsF_LIGHT *light) {}
 void GsSetFogParam(GsFOGPARAM *fogp) {}
-void GsSetProjection(long h) {}
+void GsSetProjection(long h) { gte_SetGeomScreen(h); }
 void GsSetLightMode(int mode) {}
 void GsMapModelingData(u_long *base) {}
 void GsLinkObject4(u_long objnum, GsDOBJ2 *objp, int n) {}

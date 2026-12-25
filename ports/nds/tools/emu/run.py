@@ -1,3 +1,4 @@
+import os
 #!/usr/bin/env python3
 """Runs the DS port's game side (pepsi_main) in a Unicorn ARM emulator, with
 the DS layer replaced by no-ops, and reports the first bad memory access with
@@ -65,8 +66,20 @@ mu.hook_add(UC_HOOK_CODE, sp_watch)
 def bad(uc, access, addr, size, value, ud):
     pc = uc.reg_read(UC_ARM_REG_PC)
     print("BAD ACCESS type=%d addr=0x%08x size=%d  pc=0x%08x (%s) lr=%s" % (access, addr, size, pc, where(pc), where(uc.reg_read(UC_ARM_REG_LR))))
+    print("  r0-r3: " + " ".join("%08x" % uc.reg_read(r) for r in (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3)))
     return False
 mu.hook_add(UC_HOOK_MEM_UNMAPPED, bad)
+import os
+if os.environ.get("BP"):
+    bp = int(os.environ["BP"], 0)
+    def bph(uc, addr, size, ud):
+        print("  BP %08x r0-r5:" % addr, " ".join("%08x" % uc.reg_read(r) for r in (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3, UC_ARM_REG_R4, UC_ARM_REG_R5)), "sp+4=%08x" % int.from_bytes(uc.mem_read(uc.reg_read(UC_ARM_REG_SP) + 4, 4), "little"))
+    mu.hook_add(UC_HOOK_CODE, bph, begin=bp, end=bp)
+if os.environ.get("WATCH"):
+    wa = int(os.environ["WATCH"], 0)
+    def wr(uc, access, addr, size, value, ud):
+        print("  write %08x <- %08x at %s (lr %s)" % (addr, value & 0xFFFFFFFF, where(uc.reg_read(UC_ARM_REG_PC)), where(uc.reg_read(UC_ARM_REG_LR))))
+    mu.hook_add(UC_HOOK_MEM_WRITE, wr, begin=wa, end=wa + 3)
 frames = []
 def gm():
     try:
@@ -77,5 +90,13 @@ try:
     mu.emu_start(syms["pepsi_main"] | 1, HALT, count=400_000_000)
 except UcError as e:
     print("stopped:", e, "pc", where(mu.reg_read(UC_ARM_REG_PC)))
+    for nm in os.environ.get("DUMP", "").split(","):
+        if nm:
+            a, _, n = nm.partition(":")
+            if a not in syms:
+                for sy in elf.get_section_by_name(".symtab").iter_symbols():
+                    if sy.name == a:
+                        syms[a] = sy["st_value"]
+            print("  %s @%08x:" % (a, syms[a]), " ".join("%08x" % int.from_bytes(mu.mem_read(syms[a] + 4 * k, 4), "little") for k in range(int(n or 8))))
 print("deepest stack: %d bytes (in %s)" % (STACK - 16 - minsp[0], deep.get("at")))
 print("vblanks reached:", vb[0], " gGameMode:", gm())

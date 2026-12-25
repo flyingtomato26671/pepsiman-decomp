@@ -44,8 +44,7 @@ int main(void)
 {
     defaultExceptionHandler(); /* a crash prints pc, lr, the address and the registers */
     consoleDemoInit();
-    videoSetMode(MODE_0_2D);
-    setBackdropColor(RGB15(0, 0, 8));
+    dsGxInit(); /* top screen: the 3D engine */
     gTimInfo = (int)s_timInfo;
     printf("Pepsiman DS port\nM1: game main() on stubs\n");
     pepsi_main();
