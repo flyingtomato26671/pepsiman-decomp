@@ -1,6 +1,7 @@
 /* The DS side of the port: what the Psy-Q stand-ins call. Implemented in ds_main.c. */
 #ifndef DS_PORT_H
 #define DS_PORT_H
+#include <stdint.h>
 #include <stdarg.h>
 void dsPortWaitVBlank(int n);
 unsigned dsPortVBlankCount(void);
@@ -14,5 +15,5 @@ void dsGxInit(void);
 void dsGxSetClear(int r, int g, int b);
 void dsGxSetOffset(int x, int y);
 unsigned dsGxPrims(void);
-void dsGxDrawOt(const unsigned *org, unsigned n);
+void dsGxDrawOt(const uint32_t *org, unsigned n);
 #endif

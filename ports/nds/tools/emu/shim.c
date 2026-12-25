@@ -15,4 +15,4 @@ unsigned sync_impl(volatile unsigned *p, unsigned v) { unsigned o = *p; *p = v; 
 /* M2a: the libnds side's drawing, counted only */
 unsigned g_shimDrawOt, g_shimClear;
 void dsGxSetClear(int r, int g, int b) { g_shimClear = (r << 16) | (g << 8) | b; }
-void dsGxDrawOt(const unsigned *org, unsigned n) { (void)org; (void)n; g_shimDrawOt++; }
+void dsGxDrawOt(const uint32_t *org, unsigned n) { (void)org; (void)n; g_shimDrawOt++; }

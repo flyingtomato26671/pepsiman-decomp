@@ -95,7 +95,7 @@ void GsClearOt(unsigned short offset, unsigned short point, GsOT *otp)
     otp->tag = (GsOT_TAG *)&t[n - 1];
 }
 void GsSortClear(unsigned char r, unsigned char g, unsigned char b, GsOT *otp) { dsGxSetClear(r, g, b); }
-void GsDrawOt(GsOT *ot) { dsGxDrawOt((const unsigned *)ot->org, 1u << ot->length); }
+void GsDrawOt(GsOT *ot) { dsGxDrawOt((const uint32_t *)ot->org, 1u << ot->length); }
 /* the sub table's whole chain is drawn at depth `point` of the main one */
 void GsSortOt(GsOT *ot, GsOT *newot)
 {
