@@ -12,6 +12,7 @@ void dsDiscOpen(void);
 int dsDiscRead(int lba, int sectors, void *dst);
 void dsDiscStats(unsigned *reads, unsigned *sectors, int *lastLba);
 void dsGxInit(void);
+void dsGxLoadImage(int x, int y, int w, int h, const uint16_t *src);
 void dsGxSetClear(int r, int g, int b);
 void dsGxSetOffset(int x, int y);
 unsigned dsGxPrims(void);

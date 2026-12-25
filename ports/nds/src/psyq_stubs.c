@@ -42,7 +42,11 @@ void SetDrawStp(DR_STP *p, int stp)
     setlen(p, 1);
 }
 int ClearImage(RECT *rect, u_char r, u_char g, u_char b) { return 0; }
-int LoadImage(RECT *rect, u_long *p) { return 0; }
+int LoadImage(RECT *rect, u_long *p)
+{
+    dsGxLoadImage(rect->x, rect->y, rect->w, rect->h, (const uint16_t *)p);
+    return 0;
+}
 int MoveImage(RECT *rect, int x, int y) { return 0; }
 DISPENV *PutDispEnv(DISPENV *env) { return env; }
 DRAWENV *PutDrawEnv(DRAWENV *env) { return env; }
