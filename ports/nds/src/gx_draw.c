@@ -84,10 +84,21 @@ static const uint16_t *shAt(int x, int y)
     return 0;
 }
 
+static unsigned s_badImg;
+
 void dsGxLoadImage(int x, int y, int w, int h, const uint16_t *src)
 {
     int r, c;
-    STAGE(1); DBG("img %d %d %d %d    \n", x, y, w, h);
+    STAGE(1);
+    if (w <= 0 || w > 1024 || h <= 0 || h > 512 || x < 0 || y < 0 || x + w > 1024 || y + h > 512) {
+        /* not an image: the game was handed something that is not a TIM (shown once) */
+        if (!s_badImg++)
+            printf("\x1b[16;0Hbad img %d %d %d %d\nsrc %p ra %p\n%04x %04x %04x %04x %04x %04x\n", x, y, w, h, (const void *)src,
+                __builtin_return_address(0), src[0], src[1], src[2], src[3], src[4], src[5]);
+        STAGE(3);
+        return;
+    }
+    DBG("img %d %d %d %d    \n", x, y, w, h);
     for (r = 0; r < h; r++)
         for (c = 0; c < w; c++) {
             uint16_t *d = (uint16_t *)shAt(x + c, y + r);
