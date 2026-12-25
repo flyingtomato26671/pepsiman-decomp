@@ -62,7 +62,7 @@ CODE_OBJS := $(BASE_OBJS) $(OVL_OBJS)
 
 $(GEN)/cdefs.txt: $(CODE_OBJS)
 	@mkdir -p $(GEN)
-	$(NM) -S --defined-only $(CODE_OBJS) | awk 'NF==4 && $$3 ~ /^[A-Z]$$/ {print $$4, $$2}' > $@
+	$(NM) -S --defined-only $(CODE_OBJS) | awk '(NF==4 || NF==3) && $$(NF-1) ~ /^[A-Z]$$/ {print $$NF, (NF==4 ? $$2 : "0")}' > $@
 
 $(GEN)/psxdata.s: $(GEN)/cdefs.txt tools/datagen.py $(ROOT)/config/symbols.slps01762.pepsiman.txt
 	cd $(ROOT) && python3 -I ports/nds/tools/datagen.py --out ports/nds/$(GEN) --cdefs ports/nds/$(GEN)/cdefs.txt

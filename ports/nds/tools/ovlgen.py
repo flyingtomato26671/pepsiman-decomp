@@ -141,7 +141,7 @@ def main():
     s.append(".arm")
     for i, n in enumerate(entries):
         s += [".globl %s" % n, ".type %s,%%function" % n, "%s:" % n,
-              "  ldr r12, =dsOvlSlot+%d" % (4 * i), "  ldr r12, [r12]", "  bx r12", ".ltorg"]
+              "  ldr r12, =dsOvlSlot+%d" % (4 * i), "  ldr r12, [r12]", "  bx r12", ".ltorg", ".size %s, .-%s" % (n, n)]
     open(os.path.join(a.out, "dispatch.s"), "w").write("\n".join(s) + "\n")
     unresolved = [n for n in entries if n in exe_ovl and not any(impl(g, n) for g in groups)]
     print("overlays: %d groups, %d entry points through the dispatcher" % (len(groups), len(entries)))
