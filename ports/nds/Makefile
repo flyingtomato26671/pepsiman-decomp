@@ -106,7 +106,7 @@ $(BUILDDIR)/ovlraw/%.o: $(ROOT)/src/ovl/%.c
 OBJCOPY := $(PREFIX)objcopy
 $(BUILDDIR)/ovl/dispatch.s: $(OVL_RAW) $(BASE_OBJS) tools/ovlgen.py
 	@mkdir -p $(dir $@)
-	python3 -I tools/ovlgen.py --nm $(PREFIX)nm --out $(BUILDDIR)/ovl --ovl $(OVL_RAW) --other $(BASE_OBJS)
+	python3 -I tools/ovlgen.py --nm $(PREFIX)nm --out $(BUILDDIR)/ovl --ovl $(OVL_RAW) --other $(BASE_OBJS) --syms $(ROOT)/config/symbols.slps01762.pepsiman.txt --ovl-syms $(ROOT)/config/ovl
 
 $(BUILDDIR)/ovl/dispatch.o: $(BUILDDIR)/ovl/dispatch.s
 	$(AS) -mcpu=arm946e-s -o $@ $<
