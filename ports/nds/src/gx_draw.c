@@ -5,10 +5,13 @@
  * quads. PS1 320x240 is drawn at 0.8 into the DS 256x192. */
 #include <nds.h>
 #include <stdint.h>
+#include <stdio.h>
 #include "ds_port.h"
 
 volatile unsigned g_dsStage, g_dsStageArg[4]; /* last place reached, shown by the vblank handler */
 #define STAGE(n) (g_dsStage = (n))
+/* printed from the game's thread only (never from an interrupt: newlib needs a thread) */
+#define DBG(...) (printf("\x1b[12;0H"), printf(__VA_ARGS__))
 #define RAM_BASE 0x02000000u
 #define END_TAG 0xFFFFFFu
 
@@ -84,7 +87,7 @@ static const uint16_t *shAt(int x, int y)
 void dsGxLoadImage(int x, int y, int w, int h, const uint16_t *src)
 {
     int r, c;
-    STAGE(1); g_dsStageArg[0] = x; g_dsStageArg[1] = y; g_dsStageArg[2] = w; g_dsStageArg[3] = h;
+    STAGE(1); DBG("img %d %d %d %d    \n", x, y, w, h);
     for (r = 0; r < h; r++)
         for (c = 0; c < w; c++) {
             uint16_t *d = (uint16_t *)shAt(x + c, y + r);
@@ -133,7 +136,7 @@ static int bindTex(unsigned tpage, unsigned clut)
             d[k + 1] = v >> 8;
         }
     }
-    STAGE(20);
+    STAGE(20); DBG("tex %03x clut %04x    \n", key, clut);
     glGenTextures(1, &tex);
     glBindTexture(0, tex);
     if (!glTexImage2D(0, 0, depth ? GL_RGB256 : GL_RGB16, TEXTURE_SIZE_256, TEXTURE_SIZE_256, 0,
