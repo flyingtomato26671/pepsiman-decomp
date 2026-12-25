@@ -196,5 +196,4 @@ unsigned char Psyz_Scratchpad[256 * sizeof(u_long)];
 void PS1_EnterCriticalSection(void) {}
 void PS1_ExitCriticalSection(void) {}
 void psyz_log(unsigned int level, const char *file, unsigned int line, const char *func, const char *fmt, ...) {}
-void StepStageFrame2_1(void) {} /* overlay entry (M3) */
 unsigned char psx_ram_free[0x100000] __attribute__((aligned(4096)));

@@ -22,10 +22,14 @@ DS_SRCS   := $(wildcard src/*.c)
 GAME_SRCS := $(sort $(wildcard $(ROOT)/src/*.c))  # overlays: M3
 PSYZ_SRCS := $(PSYZ)/psyz/src/psyz/libgte.c $(PSYZ)/psyz/src/psyz/libgte_sw_sqrt.c \
              $(PSYZ)/decomp/src/libgte/ratan.c $(PSYZ)/decomp/src/libgte/msc02.c $(PSYZ)/decomp/src/libc2/rand.c
-OBJS := $(patsubst src/%.c,$(BUILDDIR)/ds/%.o,$(DS_SRCS)) \
+BASE_OBJS := $(patsubst src/%.c,$(BUILDDIR)/ds/%.o,$(DS_SRCS)) \
         $(patsubst $(ROOT)/src/%.c,$(BUILDDIR)/game/%.o,$(GAME_SRCS)) \
-        $(patsubst $(PSYZ)/%.c,$(BUILDDIR)/psyz/%.o,$(PSYZ_SRCS)) \
-        $(GEN)/psxdata.o
+        $(patsubst $(PSYZ)/%.c,$(BUILDDIR)/psyz/%.o,$(PSYZ_SRCS))
+# overlays: compiled raw, then renamed per overlay (tools/ovlgen.py)
+OVL_SRCS := $(sort $(wildcard $(ROOT)/src/ovl/ovl[0-9]*.c))
+OVL_RAW  := $(patsubst $(ROOT)/src/ovl/%.c,$(BUILDDIR)/ovlraw/%.o,$(OVL_SRCS))
+OVL_OBJS := $(patsubst $(ROOT)/src/ovl/%.c,$(BUILDDIR)/ovl/%.o,$(OVL_SRCS)) $(BUILDDIR)/ovl/dispatch.o
+OBJS := $(BASE_OBJS) $(OVL_OBJS) $(GEN)/psxdata.o
 
 ARM7ELF   ?= $(BLOCKSDS)/sys/arm7/main_core/arm7_maxmod.elf
 GAME_ICON ?= $(BLOCKSDS)/sys/icon.gif
@@ -46,7 +50,7 @@ CFLAGS := -std=gnu11 -O2 -g $(ARCH) -ffunction-sections -fdata-sections -specs=$
           -I$(BLOCKSDS)/libs/libnds/include -I$(BLOCKSDS)/libs/maxmod/include -Wall -Wno-unused
 
 LDFLAGS := $(ARCH) -L$(BLOCKSDS)/libs/libnds/lib -L$(BLOCKSDS)/libs/maxmod/lib -Wl,--gc-sections \
-           -Wl,-Map,$(OUTPUT).map -Wl,--start-group -lmm9 -lnds9 -lc -lgcc -Wl,--end-group -specs=$(SPECS)
+           -Wl,--wrap=LoadOverlay -Wl,--wrap=PlayMovie -Wl,-Map,$(OUTPUT).map -Wl,--start-group -lmm9 -lnds9 -lc -lgcc -Wl,--end-group -specs=$(SPECS)
 
 # The game's data, from the owner's own exe (never committed): needs
 # disk/SLPS_017.62 (tools/extract_exe.py). The globals the game's own C defines
@@ -54,7 +58,7 @@ LDFLAGS := $(ARCH) -L$(BLOCKSDS)/libs/libnds/lib -L$(BLOCKSDS)/libs/maxmod/lib -
 # pointers at the C ones.
 NM := $(PREFIX)nm
 AS := $(PREFIX)as
-CODE_OBJS := $(filter-out $(GEN)/%,$(OBJS))
+CODE_OBJS := $(BASE_OBJS) $(OVL_OBJS)
 
 $(GEN)/cdefs.txt: $(CODE_OBJS)
 	@mkdir -p $(GEN)
@@ -94,6 +98,21 @@ $(BUILDDIR)/ds/psyq_stubs.o: src/psyq_stubs.c
 $(BUILDDIR)/ds/pq_%.o: src/pq_%.c
 	@mkdir -p $(dir $@)
 	$(CC) $(ARCH) $(GAME_FLAGS) -I src -MMD -MP -c -o $@ $<
+
+$(BUILDDIR)/ovlraw/%.o: $(ROOT)/src/ovl/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(ARCH) -ffunction-sections -fdata-sections $(GAME_FLAGS) -MMD -MP -c -o $@ $<
+
+OBJCOPY := $(PREFIX)objcopy
+$(BUILDDIR)/ovl/dispatch.s: $(OVL_RAW) $(BASE_OBJS) tools/ovlgen.py
+	@mkdir -p $(dir $@)
+	python3 -I tools/ovlgen.py --nm $(PREFIX)nm --out $(BUILDDIR)/ovl --ovl $(OVL_RAW) --other $(BASE_OBJS)
+
+$(BUILDDIR)/ovl/dispatch.o: $(BUILDDIR)/ovl/dispatch.s
+	$(AS) -mcpu=arm946e-s -o $@ $<
+
+$(BUILDDIR)/ovl/%.o: $(BUILDDIR)/ovlraw/%.o $(BUILDDIR)/ovl/dispatch.s
+	$(OBJCOPY) --redefine-syms=$(BUILDDIR)/ovl/redef_$*.o.txt $< $@
 
 .PHONY: all clean
 all: $(OUTPUT).nds

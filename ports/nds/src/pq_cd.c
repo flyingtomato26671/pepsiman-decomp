@@ -47,8 +47,15 @@ int CdControlB(u_char com, u_char *param, u_char *result) { return command(com, 
 int CdControlF(u_char com, u_char *param) { return command(com, param); }
 int CdSync(int mode, u_char *result) { return CdlComplete; }
 
+/* LoadOverlay reads to 0x800F0000, the PlayStation's overlay area. The overlay's
+ * code is already in the program; this keeps the read from faulting (its data
+ * part is handled with the overlay work). */
+unsigned char psx_overlay_buf[0x40000] __attribute__((aligned(16)));
+
 int CdRead(int sectors, u_long *buf, int mode)
 {
+    if ((unsigned)buf >= 0x80000000u)
+        buf = (u_long *)(psx_overlay_buf + ((unsigned)buf - 0x800F0000u));
     if (!dsDiscRead(s_lba, sectors, buf))
         return 0;
     s_lba += sectors;
