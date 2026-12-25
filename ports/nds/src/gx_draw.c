@@ -6,6 +6,7 @@
 #include <nds.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <string.h>
 #include "ds_port.h"
 
 volatile unsigned g_dsStage, g_dsStageArg[4]; /* last place reached, shown by the vblank handler */
@@ -114,6 +115,7 @@ void dsGxLoadImage(int x, int y, int w, int h, const uint16_t *src)
 static struct { uint16_t tp, clut; int tex, pal; } s_tc[TEXCACHE];
 static int s_tcN, s_curTex = -1;
 static uint8_t s_pageBuf[256 * 256];
+static uint16_t s_pal[256];
 
 /* returns 1 and binds when the page can be drawn textured */
 static int bindTex(unsigned tpage, unsigned clut)
@@ -137,16 +139,39 @@ static int bindTex(unsigned tpage, unsigned clut)
     n = depth ? 256 : 16;
     cp = shAt((clut & 63) * 16, clut >> 6);
     if (!cp || (clut & 63) * 16 + n > 1024) return 0;
-    for (r = 0; r < 256; r++) {
-        const uint16_t *row = shAt(px, py + r);
-        unsigned bytes = depth ? 256 : 128;
-        uint8_t *d = s_pageBuf + r * bytes;
-        unsigned k;
-        for (k = 0; k < bytes; k += 2) {
-            uint16_t v = row[k >> 1];
-            d[k] = v & 0xFF;
-            d[k + 1] = v >> 8;
+    /* PlayStation: a texel of colour 0x0000 is transparent wherever it sits in the CLUT; the DS
+     * only knows index 0. Move a black entry to index 0 and point every black texel at it. */
+    {
+        uint8_t map[256];
+        uint16_t pc[256];
+        int k, zero = -1;
+        for (k = 0; k < n; k++) { pc[k] = cp[k] & 0x7FFF; map[k] = k; }
+        for (k = 0; k < n; k++)
+            if (pc[k] == 0) { zero = k; break; }
+        if (zero > 0) {
+            uint16_t t0 = pc[0];
+            pc[0] = 0; pc[zero] = t0;
+            map[0] = zero; map[zero] = 0;
+            for (k = 1; k < n; k++)
+                if (k != zero && pc[k] == 0) map[k] = 0;
         }
+        for (r = 0; r < 256; r++) {
+            const uint16_t *row = shAt(px, py + r);
+            unsigned bytes = depth ? 256 : 128;
+            uint8_t *d = s_pageBuf + r * bytes;
+            unsigned q;
+            for (q = 0; q < bytes; q += 2) {
+                uint16_t v = row[q >> 1];
+                if (depth) {
+                    d[q] = map[v & 0xFF];
+                    d[q + 1] = map[v >> 8];
+                } else {
+                    d[q] = map[v & 15] | map[(v >> 4) & 15] << 4;
+                    d[q + 1] = map[(v >> 8) & 15] | map[v >> 12] << 4;
+                }
+            }
+        }
+        memcpy(s_pal, pc, n * 2);
     }
     STAGE(20); DBG("tex %03x clut %04x    \n", key, clut);
     glGenTextures(1, &tex);
@@ -159,11 +184,7 @@ static int bindTex(unsigned tpage, unsigned clut)
     STAGE(21);
     glGenTextures(1, &pal);
     glBindTexture(0, pal);
-    {
-        uint16_t colours[256];
-        for (i = 0; i < n; i++) colours[i] = cp[i] & 0x7FFF;
-        glColorTableEXT(0, 0, n, 0, 0, colours);
-    }
+    glColorTableEXT(0, 0, n, 0, 0, s_pal);
     STAGE(22);
     glBindTexture(0, tex);
     glAssignColorTable(0, pal);
