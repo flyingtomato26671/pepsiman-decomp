@@ -128,7 +128,31 @@ void GsLinkObject4(u_long objnum, GsDOBJ2 *objp, int n) {}
 void GsSortObject4(GsDOBJ2 *objp, GsOT *otp, int shift, u_long *scratch) {}
 void GsSortObject4J(GsDOBJ2 *objp, GsOT *otp, int shift, u_long *scratch) {}
 void GsSortLine(GsLINE *line, GsOT *otp, u_short pri) {}
-int GsGetTimInfo(u_long *tim, GsIMAGE *im) { return 0; }
+/* tim points just after the 0x10 id word: flag, [clut block: length, x|y, w|h, data], image block */
+int GsGetTimInfo(u_long *tim, GsIMAGE *im)
+{
+    u_long flag = tim[0];
+    u_long *blk = tim + 1;
+    im->pmode = flag;
+    if (flag & 8) {
+        im->cx = (short)(blk[1] & 0xFFFF);
+        im->cy = (short)(blk[1] >> 16);
+        im->cw = (u_short)(blk[2] & 0xFFFF);
+        im->ch = (u_short)(blk[2] >> 16);
+        im->clut = blk + 3;
+        blk += blk[0] >> 2;
+    } else {
+        im->cx = im->cy = 0;
+        im->cw = im->ch = 0;
+        im->clut = 0;
+    }
+    im->px = (short)(blk[1] & 0xFFFF);
+    im->py = (short)(blk[1] >> 16);
+    im->pw = (u_short)(blk[2] & 0xFFFF);
+    im->ph = (u_short)(blk[2] >> 16);
+    im->pixel = blk + 3;
+    return 0;
+}
 void GsSortPoly(void) {}
 
 /* ---- CD: the disc image is read in pq_cd.c; the rest has nothing yet */

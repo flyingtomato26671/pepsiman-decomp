@@ -90,6 +90,7 @@ void dsGxLoadImage(int x, int y, int w, int h, const uint16_t *src)
 {
     int r, c;
     STAGE(1);
+    if (!src) return;
     if (w <= 0 || w > 1024 || h <= 0 || h > 512 || x < 0 || y < 0 || x + w > 1024 || y + h > 512) {
         /* not an image: the game was handed something that is not a TIM (shown once) */
         if (!s_badImg++)
