@@ -7,6 +7,8 @@
 #include <stdint.h>
 #include "ds_port.h"
 
+volatile unsigned g_dsStage, g_dsStageArg[4]; /* last place reached, shown by the vblank handler */
+#define STAGE(n) (g_dsStage = (n))
 #define RAM_BASE 0x02000000u
 #define END_TAG 0xFFFFFFu
 
@@ -82,6 +84,7 @@ static const uint16_t *shAt(int x, int y)
 void dsGxLoadImage(int x, int y, int w, int h, const uint16_t *src)
 {
     int r, c;
+    STAGE(1); g_dsStageArg[0] = x; g_dsStageArg[1] = y; g_dsStageArg[2] = w; g_dsStageArg[3] = h;
     for (r = 0; r < h; r++)
         for (c = 0; c < w; c++) {
             uint16_t *d = (uint16_t *)shAt(x + c, y + r);
@@ -89,6 +92,7 @@ void dsGxLoadImage(int x, int y, int w, int h, const uint16_t *src)
         }
     if (x + w > SH_X0 || y + h > 480)
         s_dirty = 1;
+    STAGE(2);
 }
 
 #define TEXCACHE 48
@@ -129,6 +133,7 @@ static int bindTex(unsigned tpage, unsigned clut)
             d[k + 1] = v >> 8;
         }
     }
+    STAGE(20);
     glGenTextures(1, &tex);
     glBindTexture(0, tex);
     if (!glTexImage2D(0, 0, depth ? GL_RGB256 : GL_RGB16, TEXTURE_SIZE_256, TEXTURE_SIZE_256, 0,
@@ -136,6 +141,7 @@ static int bindTex(unsigned tpage, unsigned clut)
         s_dirty = 1; /* texture memory is full: start over next frame */
         return 0;
     }
+    STAGE(21);
     glGenTextures(1, &pal);
     glBindTexture(0, pal);
     {
@@ -143,6 +149,7 @@ static int bindTex(unsigned tpage, unsigned clut)
         for (i = 0; i < n; i++) colours[i] = cp[i] & 0x7FFF;
         glColorTableEXT(0, 0, n, 0, 0, colours);
     }
+    STAGE(22);
     glBindTexture(0, tex);
     glAssignColorTable(0, pal);
     s_tc[s_tcN].tp = key; s_tc[s_tcN].clut = clut; s_tc[s_tcN].tex = tex; s_tc[s_tcN].pal = pal;
@@ -244,6 +251,7 @@ void dsGxDrawOt(const uint32_t *org, unsigned n)
     const uint32_t *p = org + (n - 1);
     unsigned guard = 0;
 
+    STAGE(10);
     dsGxInit();
     glClearColor(s_clr >> 3, s_clg >> 3, s_clb >> 3, 31);
     glClearPolyID(63);
@@ -253,6 +261,7 @@ void dsGxDrawOt(const uint32_t *org, unsigned n)
     s_ofx = 160;
     s_ofy = 120;
     glLoadIdentity();
+    STAGE(11);
     if (s_dirty) { glResetTextures(); s_tcN = 0; s_dirty = 0; }
     s_curTex = -1;
     s_tp = 0;
@@ -363,5 +372,7 @@ void dsGxDrawOt(const uint32_t *org, unsigned n)
             break;
         p = (const uint32_t *)(RAM_BASE | (tag & 0xFFFFFF));
     }
+    STAGE(12);
     glFlush(GL_TRANS_MANUALSORT);
+    STAGE(13);
 }

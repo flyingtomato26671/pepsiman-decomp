@@ -40,6 +40,13 @@ void dsPortLog(const char *fmt, va_list ap)
         snprintf(s_log, sizeof s_log, "%s", t);
 }
 
+extern volatile unsigned g_dsStage, g_dsStageArg[4];
+static void vblHandler(void)
+{
+    printf("\x1b[12;0Hgx stage %u  img %u %u %u %u   \n", g_dsStage, g_dsStageArg[0], g_dsStageArg[1],
+           g_dsStageArg[2], g_dsStageArg[3]);
+}
+
 int main(void)
 {
     defaultExceptionHandler(); /* a crash prints pc, lr, the address and the registers */
@@ -49,6 +56,8 @@ int main(void)
     consoleInit(NULL, 0, BgType_Text4bpp, BgSize_T_256x256, 8, 0, false, true);
     dsGxInit(); /* top screen: the 3D engine */
     gTimInfo = (int)s_timInfo;
+    irqSet(IRQ_VBLANK, vblHandler);
+    irqEnable(IRQ_VBLANK);
     printf("Pepsiman DS port\nM1: game main() on stubs\n");
     pepsi_main();
     printf("main() returned\n");
