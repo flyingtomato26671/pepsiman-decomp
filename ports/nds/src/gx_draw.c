@@ -38,6 +38,7 @@ void dsGxInit(void)
     vramSetBankD(VRAM_D_TEXTURE);
     vramSetBankE(VRAM_E_TEX_PALETTE);
     glInit();
+    glResetTextures(); /* the texture allocator starts empty (it did on the first failed upload before) */
     glEnable(GL_BLEND);
     glEnable(GL_TEXTURE_2D);
     glClearDepth(GL_MAX_DEPTH);
