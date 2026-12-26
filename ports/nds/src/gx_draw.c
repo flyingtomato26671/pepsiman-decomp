@@ -240,14 +240,12 @@ static void vramBanks(int tex, int pal)
 }
 
 static int s_texMiss; /* set when the call had to convert a page */
+static unsigned s_texT0;
 static int bindTexImpl(unsigned tpage, unsigned clut);
 static int bindTex(unsigned tpage, unsigned clut)
 {
-    unsigned t0 = dsProfNow(), dt;
     int r = bindTexImpl(tpage, clut);
-    dt = dsProfNow() - t0;
-    g_prof[11] += dt; /* every call */
-    if (s_texMiss) { g_prof[2] += dt; s_texMiss = 0; }
+    if (s_texMiss) { g_prof[2] += dsProfNow() - s_texT0; s_texMiss = 0; }
     return r;
 }
 
@@ -303,7 +301,7 @@ static int bindDirect(unsigned key)
         }
     if (!s_budget) { g_texSt[3]++; return 0; }
     s_budget--;
-    s_texMiss = 1;
+    s_texMiss = 1; s_texT0 = dsProfNow();
     for (;;) {
         if (ent < 0)
             for (i = 0; i < NPG; i++) if (!s_pg[i].state || (s_pg[i].state == 2 && s_pg[i].last != s_frameNo)) { ent = i; break; }
@@ -425,7 +423,7 @@ static int bindTexImpl(unsigned tpage, unsigned clut)
     }
     if (!s_budget) { g_texSt[3]++; return 0; } /* conversions are spread over frames */
     s_budget--;
-    s_texMiss = 1;
+    s_texMiss = 1; s_texT0 = dsProfNow();
     {
         int ent = -1, slot = -1, r;
         for (;;) { /* an entry and slots: free the oldest pages until both fit */
@@ -610,10 +608,7 @@ void dsGxDrawOt(const uint32_t *org, unsigned n)
         LINE(10, "sort %u draw %u tex %u", sortm, drawm, texm);
         LINE(11, "wait %u load %u disc %u", waitm, loadm, discm);
         LINE(12, "logic %u ms", tot > used ? tot - used : 0);
-        {
-            unsigned natm = (g_prof[8] - lastP[8]) / 33513, keepm = (g_prof[10] - lastP[10]) / 33513, bindm = (g_prof[11] - lastP[11]) / 33513;
-            LINE(21, "keep %u bind %u emit %u dry %d", keepm, bindm, natm > keepm + bindm ? natm - keepm - bindm : 0, g_dsDry);
-        }
+        LINE(21, "nat %u ms dry %d", (g_prof[8] - lastP[8]) / 33513, g_dsDry);
         LINE(20, "cnt %u 2D %u nat %u flush %u", (g_prof[6] - lastP[6]) / 33513, (g_prof[7] - lastP[7]) / 33513, (g_prof[8] - lastP[8]) / 33513, (g_prof[9] - lastP[9]) / 33513);
         LINE(13, "nat g%u p%u 2d %u C=%d N=%d", g_dsNatStat[0], g_dsNatStat[1], g_dsNatStat[2], g_dsNatCull, g_dsNatOn);
         LINE(8, "cpu culled %u of %u", g_dsNatStat[4], g_dsNatStat[5]);
@@ -714,45 +709,67 @@ static void ortho2d(void)
  * obvious ones are dropped before they are sent: all corners behind the near plane or beyond one side of the
  * view, or facing away (no divisions: the sign of dot(normal, corner) in camera space). ---- */
 static unsigned s_natCulled, s_natSeen;
-static int natKeepImpl(const NatGrp *g, const unsigned *vn, unsigned nv, int dbl);
-static int natKeep(const NatGrp *g, const unsigned *vn, unsigned nv, int dbl)
+/* Camera-space corners are worked out once per vertex (direct-mapped cache, tagged with the group and the
+ * frame), not once per polygon: most vertices belong to four to six faces. */
+typedef struct { uint32_t tag, gen; int x, y, z; uint32_t code; } VCache;
+static VCache s_vc[1024];
+#define VC_NEAR 1u   /* z <= 64 */
+#define VC_BEHIND 2u /* z <= 0 */
+#define VC_SIDES 0x3Cu /* left, right, top, bottom of a view a little wider than 320 x 240 */
+
+static inline const VCache *vcGet(const NatGrp *g, unsigned gi, unsigned idx)
 {
-    unsigned t0 = dsProfNow();
-    int r = natKeepImpl(g, vn, nv, dbl);
-    g_prof[10] += dsProfNow() - t0;
-    return r;
-}
-static int natKeepImpl(const NatGrp *g, const unsigned *vn, unsigned nv, int dbl)
-{
-    int cx[4], cy[4], cz[4], i, H = g->h;
-    unsigned outN = 1, outL = 1, outR = 1, outT = 1, outB = 1, behind = 0;
-    s_natSeen++;
-    for (i = 0; i < (int)nv; i++) {
-        const int16_t *v = g->vtx + vn[i] * 4;
-        int x = v[0], y = v[1], z = v[2];
-        cx[i] = ((g->r[0] * x + g->r[1] * y + g->r[2] * z) >> 12) + g->t[0];
-        cy[i] = ((g->r[3] * x + g->r[4] * y + g->r[5] * z) >> 12) + g->t[1];
-        cz[i] = ((g->r[6] * x + g->r[7] * y + g->r[8] * z) >> 12) + g->t[2];
-        if (cz[i] > 64) outN = 0;
-        if (cz[i] <= 0) behind = 1;
-    }
-    if (outN) { s_natCulled++; return 0; }
-    if (!behind) {
-        for (i = 0; i < (int)nv; i++) {
-            long long zx = 200LL * cz[i], zy = 150LL * cz[i]; /* a little wider than the 320 x 240 view */
-            if ((long long)cx[i] * H >= -zx) outL = 0;
-            if ((long long)cx[i] * H <= zx) outR = 0;
-            if ((long long)cy[i] * H >= -zy) outT = 0;
-            if ((long long)cy[i] * H <= zy) outB = 0;
+    VCache *e = &s_vc[(idx + gi * 131u) & 1023];
+    uint32_t tag = (gi << 16) | idx;
+    if (e->tag != tag || e->gen != s_frameNo) {
+        const int16_t *v = g->vtx + idx * 4;
+        int x = v[0], y = v[1], z = v[2], H = g->h, cx, cy, cz;
+        uint32_t code = 0;
+        cx = ((g->r[0] * x + g->r[1] * y + g->r[2] * z) >> 12) + g->t[0];
+        cy = ((g->r[3] * x + g->r[4] * y + g->r[5] * z) >> 12) + g->t[1];
+        cz = ((g->r[6] * x + g->r[7] * y + g->r[8] * z) >> 12) + g->t[2];
+        if (cz <= 64) code |= VC_NEAR;
+        if (cz <= 0) code |= VC_BEHIND;
+        else {
+            long long zx = 200LL * cz, zy = 150LL * cz, px = (long long)cx * H, py = (long long)cy * H;
+            if (px < -zx) code |= 4u;
+            if (px > zx) code |= 8u;
+            if (py < -zy) code |= 16u;
+            if (py > zy) code |= 32u;
         }
-        if (outL | outR | outT | outB) { s_natCulled++; return 0; }
+        e->tag = tag; e->gen = s_frameNo; e->x = cx; e->y = cy; e->z = cz; e->code = code;
     }
-    if (!dbl && g_dsNatCull != 2 && !behind) {
-        /* full precision: the edges of a limb are a few dozen units, shifting them flipped the sign */
-        long long ax = cx[1] - cx[0], ay = cy[1] - cy[0], az = cz[1] - cz[0];
-        long long bx = cx[2] - cx[0], by = cy[2] - cy[0], bz = cz[2] - cz[0];
-        long long nx = ay * bz - az * by, ny = az * bx - ax * bz, nz = ax * by - ay * bx;
-        long long d = nx * cx[0] + ny * cy[0] + nz * cz[0];
+    return e;
+}
+
+static int natKeep(const NatGrp *g, unsigned gi, const unsigned *vn, unsigned nv, int dbl)
+{
+    const VCache *c[4];
+    uint32_t andc = ~0u, orc = 0;
+    unsigned i;
+    s_natSeen++;
+    for (i = 0; i < nv; i++) {
+        c[i] = vcGet(g, gi, vn[i]);
+        andc &= c[i]->code;
+        orc |= c[i]->code;
+    }
+    if (andc & (VC_NEAR | VC_SIDES)) { s_natCulled++; return 0; } /* all behind the near plane, or all beyond one side */
+    if (!dbl && g_dsNatCull != 2 && !(orc & VC_BEHIND)) {
+        int ax = c[1]->x - c[0]->x, ay = c[1]->y - c[0]->y, az = c[1]->z - c[0]->z;
+        int bx = c[2]->x - c[0]->x, by = c[2]->y - c[0]->y, bz = c[2]->z - c[0]->z;
+        long long d;
+        if (ax > -16384 && ax < 16384 && ay > -16384 && ay < 16384 && az > -16384 && az < 16384 &&
+            bx > -16384 && bx < 16384 && by > -16384 && by < 16384 && bz > -16384 && bz < 16384) {
+            /* edges small: normal in 32 bits; only its direction matters, so scale it to 13 bits (the corner is big) */
+            int nx = ay * bz - az * by, ny = az * bx - ax * bz, nz = ax * by - ay * bx;
+            unsigned m = (unsigned)((nx < 0 ? -nx : nx) | (ny < 0 ? -ny : ny) | (nz < 0 ? -nz : nz));
+            int k = m ? 19 - __builtin_clz(m) : 0;
+            if (k < 0) k = 0;
+            d = (nx >> k) * (c[0]->x >> 3) + (ny >> k) * (c[0]->y >> 3) + (nz >> k) * (c[0]->z >> 3);
+        } else {
+            long long nx = (long long)ay * bz - (long long)az * by, ny = (long long)az * bx - (long long)ax * bz, nz = (long long)ax * by - (long long)ay * bx;
+            d = nx * c[0]->x + ny * c[0]->y + nz * c[0]->z;
+        }
         if (d != 0 && (g_dsNatCull == 0 ? d < 0 : d > 0)) { s_natCulled++; return 0; } /* edge-on polygons go to the engine */
     }
     return 1;
@@ -781,7 +798,24 @@ static inline uint32_t litWord(const NatGrp *g, const int16_t *n)
     return (uint32_t)c[0] | (uint32_t)c[1] << 8 | (uint32_t)c[2] << 16;
 }
 
-static void natLit(const NatGrp *g, unsigned cull)
+/* lighting and environment coordinates of a normal, once per normal */
+typedef struct { uint32_t tag, gen, litw; int16_t mx, my; } NCache;
+static NCache s_nc[1024];
+static inline const NCache *ncGet(const NatGrp *g, unsigned gi, unsigned idx)
+{
+    NCache *e = &s_nc[(idx + gi * 131u) & 1023];
+    uint32_t tag = (gi << 16) | idx;
+    if (e->tag != tag || e->gen != s_frameNo) {
+        const int16_t *nr = g->nrm + idx * 4;
+        e->litw = litWord(g, nr);
+        e->mx = (int16_t)((g->r[0] * nr[0] + g->r[1] * nr[1] + g->r[2] * nr[2]) >> 12);
+        e->my = (int16_t)((g->r[3] * nr[0] + g->r[4] * nr[1] + g->r[5] * nr[2]) >> 12);
+        e->tag = tag; e->gen = s_frameNo;
+    }
+    return e;
+}
+
+static void natLit(const NatGrp *g, unsigned gi, unsigned cull)
 {
     static const uint8_t order4[4] = {0, 1, 3, 2};
     unsigned mode = g->hdr >> 24, nv = (mode & 8) ? 4 : 3, stride = ((g->hdr >> 8) & 0xFF) + 1, i, k, inBegin = 0, pass;
@@ -795,7 +829,7 @@ static void natLit(const NatGrp *g, unsigned cull)
             {
                 unsigned vn[4], q;
                 for (q = 0; q < nv; q++) vn[q] = nn[q] >> 16;
-                if (!natKeep(g, vn, nv, (g->hdr >> 16) & 2)) continue;
+                if (!natKeep(g, gi, vn, nv, (g->hdr >> 16) & 2)) continue;
             }
             if (pass == 0) {
                 unsigned key = (uv[1] >> 16) | ((uv[0] >> 16) << 16);
@@ -813,7 +847,7 @@ static void natLit(const NatGrp *g, unsigned cull)
                 for (k = 0; k < nv; k++) {
                     unsigned j = nv == 4 ? order4[k] : k;
                     const int16_t *v = g->vtx + (nn[j] >> 16) * 4;
-                    colourT(litWord(g, g->nrm + (nn[j] & 0xFFFF) * 4), ok, mode);
+                    colourT(ncGet(g, gi, nn[j] & 0xFFFF)->litw, ok, mode);
                     if (ok) xTex((uv[j] & 0xFF) << 4, ((uv[j] >> 8) & 0xFF) << 4);
                     xVtx(v[0], v[1], v[2]);
                 }
@@ -831,9 +865,9 @@ static void natLit(const NatGrp *g, unsigned cull)
                 xBegin(nv == 4 ? GL_QUADS : GL_TRIANGLES);
                 for (k = 0; k < nv; k++) {
                     unsigned j = nv == 4 ? order4[k] : k;
-                    const int16_t *v = g->vtx + (nn[j] >> 16) * 4, *nr = g->nrm + (nn[j] & 0xFFFF) * 4;
-                    int mx = (g->r[0] * nr[0] + g->r[1] * nr[1] + g->r[2] * nr[2]) >> 12;
-                    int my = (g->r[3] * nr[0] + g->r[4] * nr[1] + g->r[5] * nr[2]) >> 12;
+                    const int16_t *v = g->vtx + (nn[j] >> 16) * 4;
+                    const NCache *nc = ncGet(g, gi, nn[j] & 0xFFFF);
+                    int mx = nc->mx, my = nc->my;
                     colourT((uint32_t)g->light0[0] | (uint32_t)g->light0[1] << 8 | (uint32_t)g->light0[2] << 16, 1, 0x26);
                     xTex(((mx >> 7) + 0x20) << 4, (((my >> 7) - 0x20) & 0xFF) << 4);
                     xVtx(v[0], v[1], v[2]);
@@ -866,7 +900,7 @@ static void natDraw(int cx, int cy)
         mv.m[9] = g->t[0] * 16; mv.m[10] = g->t[1] * 16; mv.m[11] = g->t[2] * 16;
         glLoadMatrix4x3(&mv);
         cull = (flag & 2) ? POLY_CULL_NONE : g_dsNatCull == 0 ? POLY_CULL_FRONT : g_dsNatCull == 1 ? POLY_CULL_BACK : POLY_CULL_NONE;
-        if (g->kind) { natLit(g, cull); lastKey = ~0u; continue; }
+        if (g->kind) { natLit(g, gi, cull); lastKey = ~0u; continue; }
         if (!texd) { texOff(); lastKey = ~0u; }
         if (!trans) glPolyFmt(POLY_ALPHA(31) | cull | POLY_ID(0));
         for (i = 0; i < g->n && s_natPolys < s_natCap; i++) {
@@ -881,7 +915,7 @@ static void natDraw(int cx, int cy)
             {
                 unsigned vn[4], q;
                 for (q = 0; q < nv; q++) vn[q] = (vi[q >> 1] >> ((q & 1) * 16)) & 0xFFFF;
-                if (!natKeep(g, vn, nv, flag & 2)) continue;
+                if (!natKeep(g, gi, vn, nv, flag & 2)) continue;
             }
             if (texd) {
                 unsigned key = (w[2] >> 16) | ((w[1] >> 16) << 16);
