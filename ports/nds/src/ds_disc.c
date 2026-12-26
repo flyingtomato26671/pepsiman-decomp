@@ -44,11 +44,14 @@ void dsDiscOpen(void)
     }
 }
 
+extern unsigned g_dsPlaneGen;
 static int dsDiscReadImpl(int lba, int sectors, void *dst);
 int dsDiscRead(int lba, int sectors, void *dst)
 {
     unsigned t0 = dsProfNow();
-    int r = dsDiscReadImpl(lba, sectors, dst);
+    int r;
+    g_dsPlaneGen++;
+    r = dsDiscReadImpl(lba, sectors, dst);
     g_prof[5] += dsProfNow() - t0;
     return r;
 }

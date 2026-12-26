@@ -775,6 +775,160 @@ static int natKeep(const NatGrp *g, unsigned gi, const unsigned *vn, unsigned nv
     return 1;
 }
 
+/* ---- Plane cache: the facing of a polygon is a fixed plane of the model (normal . corner = d); with the eye in
+ * object space the test is one dot product and the corners are not read for a culled face. Built once per group
+ * (keyed by the primitive array, validated by a checksum, dropped when the disc is read again). ---- */
+typedef struct { int16_t n[3]; int16_t pad; int32_t d; } Plane;
+typedef struct { const uint32_t *prim; const int16_t *vtx; uint32_t hdr, n, chk; int32_t off, cx, cy, cz, rad; } PSet;
+#define PL_POOL 6144
+#define PS_N 512
+static Plane s_planes[PL_POOL];
+static PSet s_ps[PS_N];
+static unsigned s_plUsed, s_psGen;
+unsigned g_dsPlaneGen;
+static const Plane *s_fpl;       /* planes of the group being drawn, or 0: the per-corner filter */
+static int s_pe[3], s_psgn, s_pmode; /* eye in object space, sign of the rotation's determinant, 0 cull front / 1 cull back / 2 none */
+static long long s_pmarg;
+
+static inline void primVn(const NatGrp *g, const uint32_t *w, unsigned nv, unsigned *vn)
+{
+    unsigned mode = g->hdr >> 24, q;
+    if (g->kind) {
+        for (q = 0; q < nv; q++) vn[q] = w[1 + nv + q] >> 16;
+    } else {
+        unsigned idx = 1 + ((mode & 4) ? nv : 0) + ((mode & 0x10) ? nv : 1);
+        for (q = 0; q < nv; q++) vn[q] = (w[idx + (q >> 1)] >> ((q & 1) * 16)) & 0xFFFF;
+    }
+}
+
+static uint32_t psChk(const NatGrp *g)
+{
+    unsigned stride = ((g->hdr >> 8) & 0xFF) + 1, k, j, lim = stride < 6 ? stride : 6;
+    uint32_t c = g->n * 31u + g->hdr;
+    unsigned at[3];
+    at[0] = 0; at[1] = g->n / 2; at[2] = g->n ? g->n - 1 : 0;
+    for (k = 0; k < 3; k++)
+        for (j = 0; j < lim; j++) c = (c * 16777619u) ^ g->prim[at[k] * stride + j];
+    c = (c * 16777619u) ^ ((const uint32_t *)g->vtx)[0];
+    c = (c * 16777619u) ^ ((const uint32_t *)g->vtx)[1];
+    return c;
+}
+
+static void psWipe(void)
+{
+    unsigned i;
+    for (i = 0; i < PS_N; i++) s_ps[i].prim = 0;
+    s_plUsed = 0;
+}
+
+static void psBuild(const NatGrp *g, PSet *e)
+{
+    unsigned mode = g->hdr >> 24, nv = (mode & 8) ? 4 : 3, stride = ((g->hdr >> 8) & 0xFF) + 1, i, q;
+    int mn[3] = {32767, 32767, 32767}, mx[3] = {-32768, -32768, -32768};
+    Plane *pl = &s_planes[e->off];
+    for (i = 0; i < g->n; i++) {
+        unsigned vn[4];
+        const int16_t *v[4];
+        long long ax, ay, az, bx, by, bz, nx, ny, nz, m;
+        int sh;
+        primVn(g, g->prim + i * stride, nv, vn);
+        for (q = 0; q < nv; q++) {
+            int t;
+            v[q] = g->vtx + vn[q] * 4;
+            for (t = 0; t < 3; t++) {
+                if (v[q][t] < mn[t]) mn[t] = v[q][t];
+                if (v[q][t] > mx[t]) mx[t] = v[q][t];
+            }
+        }
+        ax = v[1][0] - v[0][0]; ay = v[1][1] - v[0][1]; az = v[1][2] - v[0][2];
+        bx = v[2][0] - v[0][0]; by = v[2][1] - v[0][1]; bz = v[2][2] - v[0][2];
+        nx = ay * bz - az * by; ny = az * bx - ax * bz; nz = ax * by - ay * bx;
+        m = (nx < 0 ? -nx : nx) | (ny < 0 ? -ny : ny) | (nz < 0 ? -nz : nz);
+        if (m == 0) { pl[i].n[0] = pl[i].n[1] = pl[i].n[2] = 0; pl[i].d = 0; continue; }
+        sh = (64 - __builtin_clzll((unsigned long long)m)) - 14; /* the largest component gets 14 bits */
+        if (sh >= 0) { nx >>= sh; ny >>= sh; nz >>= sh; }
+        else { nx <<= -sh; ny <<= -sh; nz <<= -sh; }
+        pl[i].n[0] = (int16_t)nx; pl[i].n[1] = (int16_t)ny; pl[i].n[2] = (int16_t)nz;
+        pl[i].d = (int32_t)(nx * v[0][0] + ny * v[0][1] + nz * v[0][2]);
+    }
+    e->cx = (mn[0] + mx[0]) / 2; e->cy = (mn[1] + mx[1]) / 2; e->cz = (mn[2] + mx[2]) / 2;
+    e->rad = ((mx[0] - mn[0]) + (mx[1] - mn[1]) + (mx[2] - mn[2])) / 2 + 2;
+}
+
+static const PSet *psGet(const NatGrp *g)
+{
+    uint32_t chk = psChk(g);
+    unsigned h = (((uintptr_t)g->prim >> 3) * 2654435761u) >> 23, p;
+    PSet *slot = 0;
+    if (s_psGen != g_dsPlaneGen) { s_psGen = g_dsPlaneGen; psWipe(); }
+    for (p = 0; p < 4; p++) {
+        PSet *e = &s_ps[(h + p) & (PS_N - 1)];
+        if (e->prim == g->prim) {
+            if (e->vtx == g->vtx && e->hdr == g->hdr && e->n == g->n && e->chk == chk) return e;
+            slot = e;
+            break;
+        }
+        if (!e->prim && !slot) slot = e;
+    }
+    if (!slot) slot = &s_ps[h & (PS_N - 1)];
+    if (g->n > PL_POOL) { slot->prim = g->prim; slot->vtx = g->vtx; slot->hdr = g->hdr; slot->n = g->n; slot->chk = chk; slot->off = -1; return slot; }
+    if (s_plUsed + g->n > PL_POOL) { psWipe(); slot = &s_ps[h & (PS_N - 1)]; }
+    slot->prim = g->prim; slot->vtx = g->vtx; slot->hdr = g->hdr; slot->n = g->n; slot->chk = chk;
+    slot->off = (int32_t)s_plUsed;
+    s_plUsed += g->n;
+    psBuild(g, slot);
+    return slot;
+}
+
+/* 0: planes not usable (per-corner filter), 1: planes set up, 2: the whole group is out of view */
+static int planeGroup(const NatGrp *g)
+{
+    const PSet *ps;
+    int i, H = g->h, ccx, ccy, ccz, rad, tx = g->t[0], ty = g->t[1], tz = g->t[2];
+    long long det, L;
+    s_fpl = 0;
+    if (!g->n) return 0;
+    for (i = 0; i < 9; i += 3) {
+        int q = g->r[i] * g->r[i] + g->r[i + 1] * g->r[i + 1] + g->r[i + 2] * g->r[i + 2];
+        if (q < 16450000 || q > 17100000) return 0; /* not a rotation (4096^2 = 16777216 +- 2 %) */
+    }
+    ps = psGet(g);
+    if (ps->off < 0) return 0;
+    rad = ps->rad;
+    ccx = ((g->r[0] * ps->cx + g->r[1] * ps->cy + g->r[2] * ps->cz) >> 12) + tx;
+    ccy = ((g->r[3] * ps->cx + g->r[4] * ps->cy + g->r[5] * ps->cz) >> 12) + ty;
+    ccz = ((g->r[6] * ps->cx + g->r[7] * ps->cy + g->r[8] * ps->cz) >> 12) + tz;
+    if (ccz + rad <= 64 ||
+        (long long)ccx * H + 200LL * ccz < -(long long)rad * (H + 200) ||
+        -(long long)ccx * H + 200LL * ccz < -(long long)rad * (H + 200) ||
+        (long long)ccy * H + 150LL * ccz < -(long long)rad * (H + 150) ||
+        -(long long)ccy * H + 150LL * ccz < -(long long)rad * (H + 150)) {
+        s_natSeen += g->n; s_natCulled += g->n;
+        return 2;
+    }
+    det = (long long)g->r[0] * ((long long)g->r[4] * g->r[8] - (long long)g->r[5] * g->r[7])
+        - (long long)g->r[1] * ((long long)g->r[3] * g->r[8] - (long long)g->r[5] * g->r[6])
+        + (long long)g->r[2] * ((long long)g->r[3] * g->r[7] - (long long)g->r[4] * g->r[6]);
+    s_psgn = det < 0 ? -1 : 1;
+    s_pe[0] = -((g->r[0] * tx + g->r[3] * ty + g->r[6] * tz) >> 12);
+    s_pe[1] = -((g->r[1] * tx + g->r[4] * ty + g->r[7] * tz) >> 12);
+    s_pe[2] = -((g->r[2] * tx + g->r[5] * ty + g->r[8] * tz) >> 12);
+    L = (long long)(tx < 0 ? -tx : tx) + (ty < 0 ? -ty : ty) + (tz < 0 ? -tz : tz) + rad;
+    s_pmarg = 128 * L + 4096;
+    s_pmode = ((g->hdr >> 16) & 2) ? 2 : g_dsNatCull == 0 ? 0 : g_dsNatCull == 1 ? 1 : 2;
+    s_fpl = &s_planes[ps->off];
+    return 1;
+}
+
+static inline int planeCull(const Plane *p)
+{
+    long long s;
+    if (s_pmode == 2) return 0;
+    s = (long long)p->d - ((long long)p->n[0] * s_pe[0] + (long long)p->n[1] * s_pe[1] + (long long)p->n[2] * s_pe[2]);
+    if (s_psgn < 0) s = -s;
+    return s_pmode == 0 ? s < -s_pmarg : s > s_pmarg;
+}
+
 /* The PlayStation's GTE lighting of one normal (NCCT with colour 0x80): ambient + colours x max(0, light . n), 0x80 = neutral. Returns r | g << 8 | b << 16. */
 
 /* L+R+X cycles g_dsDry (timing only): 1 nothing is sent to the geometry engine, 2 also no texture / vertex work after the filter,
@@ -827,12 +981,16 @@ static void natLit(const NatGrp *g, unsigned gi, unsigned cull)
         for (i = 0; i < g->n && s_natPolys < s_natCap; i++) {
             const uint32_t *w = g->prim + i * stride, *uv = w + 1, *nn = w + 1 + nv;
             int ok;
-            {
+            if (g_dsDry >= 3) continue;
+            if (s_fpl) {
+                s_natSeen++;
+                if (planeCull(&s_fpl[i])) { s_natCulled++; continue; }
+            } else {
                 unsigned vn[4], q;
                 for (q = 0; q < nv; q++) vn[q] = nn[q] >> 16;
-                if (g_dsDry >= 3 || !natKeep(g, gi, vn, nv, (g->hdr >> 16) & 2)) continue;
-                if (g_dsDry == 2) continue;
+                if (!natKeep(g, gi, vn, nv, (g->hdr >> 16) & 2)) continue;
             }
+            if (g_dsDry == 2) continue;
             if (pass == 0) {
                 unsigned key = (uv[1] >> 16) | ((uv[0] >> 16) << 16);
                 if (key != lastKey) {
@@ -895,6 +1053,8 @@ static void natDraw(int cx, int cy)
         int texd = (mode & 4) != 0, gour = (mode & 0x10) != 0, trans = (mode & 2) != 0;
         m4x3 mv;
         if (s_natPolys >= s_natCap) break;
+        s_fpl = 0;
+        if (g_dsDry < 3 && planeGroup(g) == 2) continue;
         if (g->h != lastH) { natProj(g->h, cx, cy); lastH = g->h; }
         mv.m[0] = g->r[0] * 16; mv.m[1] = g->r[3] * 16; mv.m[2] = g->r[6] * 16;
         mv.m[3] = g->r[1] * 16; mv.m[4] = g->r[4] * 16; mv.m[5] = g->r[7] * 16;
@@ -914,12 +1074,16 @@ static void natDraw(int cx, int cy)
             col = w + idx;
             idx += gour ? nv : 1;
             vi = w + idx;
-            {
+            if (g_dsDry >= 3) continue;
+            if (s_fpl) {
+                s_natSeen++;
+                if (planeCull(&s_fpl[i])) { s_natCulled++; continue; }
+            } else {
                 unsigned vn[4], q;
                 for (q = 0; q < nv; q++) vn[q] = (vi[q >> 1] >> ((q & 1) * 16)) & 0xFFFF;
-                if (g_dsDry >= 3 || !natKeep(g, gi, vn, nv, flag & 2)) continue;
-                if (g_dsDry == 2) continue;
+                if (!natKeep(g, gi, vn, nv, flag & 2)) continue;
             }
+            if (g_dsDry == 2) continue;
             if (texd) {
                 unsigned key = (w[2] >> 16) | ((w[1] >> 16) << 16);
                 if (key != lastKey) {
