@@ -13,6 +13,7 @@ extern int gTimInfo; /* the game reads a TimInfo through this word; it is 0 on t
 static unsigned char s_timInfo[64] __attribute__((aligned(4)));
 
 extern volatile unsigned g_dsStage;
+extern unsigned g_gsNullSort[8][8];
 static unsigned s_vbl;
 static uint8_t *s_pad; /* the game's pad buffer: two ports of 0x22 bytes (PadInitDirect) */
 
@@ -63,6 +64,14 @@ void dsPortWaitVBlank(int n)
         dsDiscStats(&r, &sc, &l);
         printf("disc reads %u sectors %u last %d\n", r, sc, l);
         printf("gx stage %u\n", g_dsStage);
+        {
+            int t, c, shown = 0;
+            printf("no handler:");
+            for (t = 0; t < 8 && shown < 4; t++)
+                for (c = 0; c < 8 && shown < 4; c++)
+                    if (g_gsNullSort[t][c]) { printf(" %d/%d:%u", t, c, g_gsNullSort[t][c]); shown++; }
+            printf("          \n");
+        }
         if (s_log[0])
             printf("text: %-24.24s\n", s_log);
     }

@@ -110,23 +110,7 @@ void GsSortOt(GsOT *ot, GsOT *newot)
     newot->tag = (GsOT_TAG *)&m[newot->length ? (1u << newot->length) - 1 : 0];
 }
 void GsInit3D(void) {}
-void GsInitCoordinate2(GsCOORDINATE2 *super, GsCOORDINATE2 *base) {}
-void GsGetLs(GsCOORDINATE2 *coord, MATRIX *m) {}
-void GsGetLw(GsCOORDINATE2 *coord, MATRIX *m) {}
-void GsGetLws(GsCOORDINATE2 *coord, MATRIX *lw, MATRIX *ls) {}
-void GsSetRefView2(GsRVIEW2 *pv) {}
-void GsSetRefView2L(GsRVIEW2 *pv) {}
-void GsSetLsMatrix(MATRIX *mp) {}
-void GsSetLightMatrix(MATRIX *mp) {}
-void GsSetAmbient(long r, long g, long b) {}
-void GsSetFlatLight(int id, GsF_LIGHT *light) {}
-void GsSetFogParam(GsFOGPARAM *fogp) {}
 void GsSetProjection(long h) { gte_SetGeomScreen(h); }
-void GsSetLightMode(int mode) {}
-void GsMapModelingData(u_long *base) {}
-void GsLinkObject4(u_long objnum, GsDOBJ2 *objp, int n) {}
-void GsSortObject4(GsDOBJ2 *objp, GsOT *otp, int shift, u_long *scratch) {}
-void GsSortObject4J(GsDOBJ2 *objp, GsOT *otp, int shift, u_long *scratch) {}
 void GsSortLine(GsLINE *line, GsOT *otp, u_short pri) {}
 /* tim points just after the 0x10 id word: flag, [clut block: length, x|y, w|h, data], image block */
 int GsGetTimInfo(u_long *tim, GsIMAGE *im)
