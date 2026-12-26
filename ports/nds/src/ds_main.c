@@ -15,7 +15,7 @@ static unsigned char s_timInfo[64] __attribute__((aligned(4)));
 extern volatile unsigned g_dsStage;
 extern unsigned g_gsNullSort[8][8];
 extern int g_gsDbg[40];
-unsigned g_prof[8];
+unsigned g_prof[12];
 /* a free-running 32-bit tick counter on timers 2+3 (33.5 MHz) */
 unsigned dsProfNow(void) { return ((unsigned)TIMER3_DATA << 16) | TIMER2_DATA; }
 static void profInit(void)

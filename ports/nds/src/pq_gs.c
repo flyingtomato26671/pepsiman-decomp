@@ -13,6 +13,9 @@ extern PrimFunc gTmdSortFuncs[8][8];
 static MATRIX s_ws;          /* world -> screen (the view) */
 static MATRIX s_lightDir;    /* rows: unit direction of each flat light (world) */
 static MATRIX s_lightCol;    /* columns: colour of each flat light */
+static MATRIX s_llm;         /* light matrix as the last GsSetLightMatrix left it (rows: light direction, object space) */
+static int s_bk[3];          /* ambient, 4096 = 1.0 */
+static int s_light0[3];      /* colour of flat light 0 (the environment layer) */
 unsigned g_gsNullSort[8][8];
 unsigned g_gsCnt[6]; /* this frame: native groups, native prims, soft lit groups, soft lit prims, soft unlit groups, soft unlit prims */
 int g_gsDbg[40];    /* debug: the last object sorted (shown on the bottom screen) */ /* handlers a primitive group wanted that the table does not have */
@@ -203,6 +206,7 @@ void GsSetFlatLight(int id, GsF_LIGHT *l)
     s_lightCol.m[0][id] = (short)(l->r * 16);
     s_lightCol.m[1][id] = (short)(l->g * 16);
     s_lightCol.m[2][id] = (short)(l->b * 16);
+    if (id == 0) { s_light0[0] = l->r; s_light0[1] = l->g; s_light0[2] = l->b; }
     gte_SetColorMatrix(&s_lightCol);
 }
 
@@ -210,10 +214,15 @@ void GsSetLightMatrix(MATRIX *mp)
 {
     MATRIX o;
     matMul(&s_lightDir, mp, &o);
+    s_llm = o;
     gte_SetLightMatrix(&o);
 }
 
-void GsSetAmbient(long r, long g, long b) { gte_SetBackColor(r >> 4, g >> 4, b >> 4); }
+void GsSetAmbient(long r, long g, long b)
+{
+    gte_SetBackColor(r >> 4, g >> 4, b >> 4);
+    s_bk[0] = (int)(r >> 4) * 16; s_bk[1] = (int)(g >> 4) * 16; s_bk[2] = (int)(b >> 4) * 16;
+}
 void GsSetLightMode(int mode) { (void)mode; }
 
 void GsSetFogParam(GsFOGPARAM *f)
@@ -246,9 +255,12 @@ void GsLinkObject4(u_long tmd, GsDOBJ2 *objp, int n)
  * gTmdSortFuncs are 0 lit, 6 unlit, 7 unlit and subdivided (attribute GsDIV, 0x200). */
 static void sortObject(GsDOBJ2 *objp, GsOT *otp, int shift, u_long *scratch);
 
-/* Records an unlit group for the hardware path and links its marker into the OT at the object's
- * depth (one slot short of the farthest, so a backdrop stays behind). */
-static int dsNatTry(MATRIX *rm, int h, unsigned char *prim, SVECTOR *vtx, unsigned n, int shift, GsOT *otp, PACKET **pktp)
+extern PACKET *SortTmdLitGT3(), *SortTmdLitGT4(), *SortTmdLitEnvMapGT3(), *SortTmdLitEnvMapGT4(), *SortTmdLitSemiGT3(), *SortTmdLitSemiGT4();
+
+/* Records a group for the hardware path and links its marker into the OT at the object's depth (one
+ * slot short of the farthest, so a backdrop stays behind). kind: 0 unlit, 1 lit, 2 lit + environment
+ * layer, 3 lit semi-transparent. */
+static int dsNatTry(MATRIX *rm, int h, unsigned char *prim, SVECTOR *vtx, SVECTOR *nrm, int kind, unsigned n, int shift, GsOT *otp, PACKET **pktp)
 {
     int32_t r9[9], t3[3], i, j, gi, zi, maxi;
     u_long *mk, *slot;
@@ -256,7 +268,14 @@ static int dsNatTry(MATRIX *rm, int h, unsigned char *prim, SVECTOR *vtx, unsign
         for (j = 0; j < 3; j++) r9[i * 3 + j] = rm->m[i][j];
         t3[i] = rm->t[i];
     }
-    gi = dsGxNatGroup(r9, t3, (const uint32_t *)prim, (const int16_t *)vtx, n, h);
+    if (kind == 0) {
+        gi = dsGxNatGroup(r9, t3, (const uint32_t *)prim, (const int16_t *)vtx, n, h);
+    } else {
+        int32_t llm[9], lcm[9];
+        for (i = 0; i < 3; i++)
+            for (j = 0; j < 3; j++) { llm[i * 3 + j] = s_llm.m[i][j]; lcm[i * 3 + j] = s_lightCol.m[i][j]; }
+        gi = dsGxNatGroupLit(r9, t3, (const uint32_t *)prim, (const int16_t *)vtx, (const int16_t *)nrm, n, h, kind, llm, lcm, s_bk, s_light0);
+    }
     if (gi < 0) return 0;
     maxi = (1 << otp->length) - 1;
     zi = rm->t[2] >> shift;
@@ -302,13 +321,19 @@ static void sortObject(GsDOBJ2 *objp, GsOT *otp, int shift, u_long *scratch)
         unsigned ilen = (hdr >> 8) & 0xFF, flag = (hdr >> 16) & 0xFF, mode = hdr >> 24;
         unsigned stride = (ilen + 1) * 4, n = 1, type, col;
         PrimFunc fn;
+        int kind;
         if (!stride) break;
         while (n < (unsigned)left && *(u_long *)(prim + n * stride) == hdr) n++;
         if ((mode & 0xE0) == 0x20) {
             type = ((mode & 4) ? 2 : 0) | ((mode & 0x10) ? 1 : 0) | ((mode & 8) ? 4 : 0);
             col = (flag & 1) ? ((objp->attribute & 0xE00) ? 7 : 6) : 0;
             fn = gTmdSortFuncs[type][col];
-            if (col != 0 && fn && dsNatTry(&rm, geomH, prim, vtx, n, shift, otp, &pkt)) {
+            kind = -1;
+            if (col != 0) kind = 0;
+            else if (fn == (PrimFunc)SortTmdLitGT3 || fn == (PrimFunc)SortTmdLitGT4) kind = 1;
+            else if (fn == (PrimFunc)SortTmdLitEnvMapGT3 || fn == (PrimFunc)SortTmdLitEnvMapGT4) kind = 2;
+            else if (fn == (PrimFunc)SortTmdLitSemiGT3 || fn == (PrimFunc)SortTmdLitSemiGT4) kind = 3;
+            if (kind >= 0 && fn && dsNatTry(&rm, geomH, prim, vtx, nrm, kind, n, shift, otp, &pkt)) {
                 g_gsCnt[0]++; g_gsCnt[1] += n;
             } else if (fn) {
                 g_gsCnt[col ? 4 : 2]++; g_gsCnt[col ? 5 : 3] += n;
