@@ -76,7 +76,7 @@ gen: $(GEN)/psxdata.o
 
 GAME_FLAGS := -std=gnu89 -w -O2 -D__psyz -DHOST_BUILD -I compat -I $(ROOT)/include -I $(PSYZ)/psyz/include -I $(ROOT)/src \
               -Wno-incompatible-pointer-types -Wno-int-conversion -Wno-implicit-function-declaration -Wno-return-mismatch
-PSYZ_FLAGS := -std=gnu11 -w -O2 -D__psyz -I $(PSYZ)/psyz/include -I $(PSYZ)/psyz/src -I $(PSYZ)/psyz/src/psyz \
+PSYZ_FLAGS := -std=gnu11 -w -O2 -D__psyz -I compat -I $(PSYZ)/psyz/include -I $(PSYZ)/psyz/src -I $(PSYZ)/psyz/src/psyz \
               -I $(PSYZ)/decomp/include -I $(PSYZ)/decomp/src
 
 # the game's main() is the DS program's pepsi_main()

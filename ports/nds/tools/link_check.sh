@@ -10,7 +10,7 @@ PSYZ=$(cd "${1:-ports/nds/psyz}" && pwd)
 T=${TMPDIR:-/tmp}/ds_link_check; rm -rf "$T"; mkdir -p "$T"
 ZC="python3 -m ziglang cc -target thumb-linux-musleabi -mcpu=arm946e_s"
 GF="-std=gnu89 -w -O2 -D__psyz -DHOST_BUILD -I ports/nds/compat -I include -I $PSYZ/psyz/include -I src -Wno-incompatible-pointer-types -Wno-int-conversion -Wno-implicit-function-declaration -Wno-return-mismatch"
-PF="-std=gnu11 -w -O2 -D__psyz -I $PSYZ/psyz/include -I $PSYZ/psyz/src -I $PSYZ/psyz/src/psyz -I $PSYZ/decomp/include -I $PSYZ/decomp/src"
+PF="-std=gnu11 -w -O2 -D__psyz -I ports/nds/compat -I $PSYZ/psyz/include -I $PSYZ/psyz/src -I $PSYZ/psyz/src/psyz -I $PSYZ/decomp/include -I $PSYZ/decomp/src"
 fail=0
 for f in src/*.c; do
   X=; [ "$f" = src/main.c ] && X=-Dmain=pepsi_main
