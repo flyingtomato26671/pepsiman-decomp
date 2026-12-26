@@ -227,6 +227,19 @@ static void poly(unsigned code, int n, const uint32_t *cols, const uint32_t *xy,
 {
     static const uint8_t order4[4] = {0, 1, 3, 2}; /* PS1 quads are Z-shaped */
     int i, tex = 0;
+    {
+        /* the PlayStation GPU drops a polygon whose vertices are more than 1023 apart in x or
+         * 511 in y: a vertex near the camera (saturated by the GTE) makes such polygons */
+        int mnx = 4096, mxx = -4096, mny = 4096, mxy = -4096;
+        for (i = 0; i < n; i++) {
+            int x = sxo(xy[i]), y = syo(xy[i]);
+            if (x < mnx) mnx = x;
+            if (x > mxx) mxx = x;
+            if (y < mny) mny = y;
+            if (y > mxy) mxy = y;
+        }
+        if (mxx - mnx > 1023 || mxy - mny > 511) return;
+    }
     if (uv) tex = bindTex(tpage, clut);
     if (!tex) texOff();
     polyBegin(code, n == 4);
@@ -243,6 +256,7 @@ static unsigned s_tp; /* texture page of the last DR_MODE / DR_TPAGE */
 
 static void box(unsigned code, uint32_t col, int x, int y, int w, int h)
 {
+    if (w > 1023 || h > 511) return;
     texOff();
     polyBegin(code, 1);
     colour(col);
@@ -269,6 +283,7 @@ static void sprite(unsigned code, uint32_t col, int x, int y, uint32_t uvclut, i
 static void line(unsigned code, uint32_t c0, uint32_t c1, int x0, int y0, int x1, int y1)
 {
     int dx = x1 - x0, dy = y1 - y0, nx, ny;
+    if (dx > 1023 || dx < -1023 || dy > 511 || dy < -511) return;
     texOff();
     /* a one-pixel wide quad: the normal's larger component is +-1 pixel / 2 */
     if ((dx < 0 ? -dx : dx) > (dy < 0 ? -dy : dy)) { nx = 0; ny = 1; } else { nx = 1; ny = 0; }
