@@ -592,7 +592,7 @@ void dsGxDrawOtImpl(const uint32_t *org, unsigned n);
 void dsGxDrawOt(const uint32_t *org, unsigned n)
 {
     unsigned t0 = dsProfNow();
-    static unsigned lastP[10], lastT, frames;
+    static unsigned lastP[12], lastT, frames;
     dsGxDrawOtImpl(org, n);
     g_prof[1] += dsProfNow() - t0;
     frames++;
@@ -608,6 +608,7 @@ void dsGxDrawOt(const uint32_t *org, unsigned n)
         LINE(10, "sort %u draw %u tex %u", sortm, drawm, texm);
         LINE(11, "wait %u load %u disc %u", waitm, loadm, discm);
         LINE(12, "logic %u ms", tot > used ? tot - used : 0);
+        LINE(21, "keep %u dry %d", (g_prof[10] - lastP[10]) / 33513, g_dsDry);
         LINE(20, "cnt %u 2D %u nat %u flush %u", (g_prof[6] - lastP[6]) / 33513, (g_prof[7] - lastP[7]) / 33513, (g_prof[8] - lastP[8]) / 33513, (g_prof[9] - lastP[9]) / 33513);
         LINE(13, "nat g%u p%u 2d %u C=%d N=%d", g_dsNatStat[0], g_dsNatStat[1], g_dsNatStat[2], g_dsNatCull, g_dsNatOn);
         LINE(8, "cpu culled %u of %u", g_dsNatStat[4], g_dsNatStat[5]);
@@ -621,7 +622,7 @@ void dsGxDrawOt(const uint32_t *org, unsigned n)
         for (i = 0; i < 10; i++) g_texSt[i] = 0;
         for (i = 0; i < 6; i++) g_gsCnt[i] = 0;
         frames = 0; lastT = dsProfNow();
-        for (i = 0; i < 10; i++) lastP[i] = g_prof[i];
+        for (i = 0; i < 12; i++) lastP[i] = g_prof[i];
     }
 }
 
@@ -708,7 +709,15 @@ static void ortho2d(void)
  * obvious ones are dropped before they are sent: all corners behind the near plane or beyond one side of the
  * view, or facing away (no divisions: the sign of dot(normal, corner) in camera space). ---- */
 static unsigned s_natCulled, s_natSeen;
+static int natKeepImpl(const NatGrp *g, const unsigned *vn, unsigned nv, int dbl);
 static int natKeep(const NatGrp *g, const unsigned *vn, unsigned nv, int dbl)
+{
+    unsigned t0 = dsProfNow();
+    int r = natKeepImpl(g, vn, nv, dbl);
+    g_prof[10] += dsProfNow() - t0;
+    return r;
+}
+static int natKeepImpl(const NatGrp *g, const unsigned *vn, unsigned nv, int dbl)
 {
     int cx[4], cy[4], cz[4], i, H = g->h;
     unsigned outN = 1, outL = 1, outR = 1, outT = 1, outB = 1, behind = 0;
@@ -745,6 +754,14 @@ static int natKeep(const NatGrp *g, const unsigned *vn, unsigned nv, int dbl)
 }
 
 /* The PlayStation's GTE lighting of one normal (NCCT with colour 0x80): ambient + colours x max(0, light . n), 0x80 = neutral. Returns r | g << 8 | b << 16. */
+
+/* L+R+X: "dry" mode, the whole native pass runs but sends nothing to the geometry engine: the time left is the CPU's alone */
+int g_dsDry;
+static inline void xBegin(int m) { if (!g_dsDry) glBegin(m); }
+static inline void xEnd(void) { if (!g_dsDry) glEnd(); }
+static inline void xColor(unsigned c) { if (!g_dsDry) glColor(c); }
+static inline void xTex(int u, int v) { if (!g_dsDry) glTexCoord2t16(u, v); }
+static inline void xVtx(int x, int y, int z) { if (!g_dsDry) glVertex3v16(x, y, z); }
 static inline uint32_t litWord(const NatGrp *g, const int16_t *n)
 {
     int nx = n[0], ny = n[1], nz = n[2], d0, d1, d2, c[3], k;
@@ -778,49 +795,49 @@ static void natLit(const NatGrp *g, unsigned cull)
             if (pass == 0) {
                 unsigned key = (uv[1] >> 16) | ((uv[0] >> 16) << 16);
                 if (key != lastKey) {
-                    if (inBegin) { glEnd(); inBegin = 0; }
+                    if (inBegin) { xEnd(); inBegin = 0; }
                     ok = bindTex(uv[1] >> 16, uv[0] >> 16);
                     if (!ok) texOff();
                     lastKey = ok ? key : ~0u;
                 } else ok = 1;
                 if (trans) {
-                    if (inBegin) { glEnd(); inBegin = 0; }
+                    if (inBegin) { xEnd(); inBegin = 0; }
                     glPolyFmt(POLY_ALPHA(16) | cull | POLY_ID(1 + (s_polyId++ % 62)));
                 }
-                if (!inBegin) { glBegin(nv == 4 ? GL_QUADS : GL_TRIANGLES); inBegin = 1; }
+                if (!inBegin) { xBegin(nv == 4 ? GL_QUADS : GL_TRIANGLES); inBegin = 1; }
                 for (k = 0; k < nv; k++) {
                     unsigned j = nv == 4 ? order4[k] : k;
                     const int16_t *v = g->vtx + (nn[j] >> 16) * 4;
                     colourT(litWord(g, g->nrm + (nn[j] & 0xFFFF) * 4), ok, mode);
-                    if (ok) glTexCoord2t16((uv[j] & 0xFF) << 4, ((uv[j] >> 8) & 0xFF) << 4);
-                    glVertex3v16(v[0], v[1], v[2]);
+                    if (ok) xTex((uv[j] & 0xFF) << 4, ((uv[j] >> 8) & 0xFF) << 4);
+                    xVtx(v[0], v[1], v[2]);
                 }
                 s_natPolys++;
-                if (trans) { glEnd(); inBegin = 0; }
+                if (trans) { xEnd(); inBegin = 0; }
             } else {
                 /* environment layer: the normals turned by the object's rotation give the texture coordinates;
                  * added over the lit polygon where the depth is equal */
                 if (i == 0) {
-                    if (inBegin) { glEnd(); inBegin = 0; }
+                    if (inBegin) { xEnd(); inBegin = 0; }
                     lastKey = ~0u;
                 }
                 if (!bindTex(0x7B, 0x722D)) { texOff(); break; }
                 glPolyFmt(POLY_ALPHA(16) | cull | POLY_DEPTH_TEST_EQUAL | POLY_ID(1 + (s_polyId++ % 62)));
-                glBegin(nv == 4 ? GL_QUADS : GL_TRIANGLES);
+                xBegin(nv == 4 ? GL_QUADS : GL_TRIANGLES);
                 for (k = 0; k < nv; k++) {
                     unsigned j = nv == 4 ? order4[k] : k;
                     const int16_t *v = g->vtx + (nn[j] >> 16) * 4, *nr = g->nrm + (nn[j] & 0xFFFF) * 4;
                     int mx = (g->r[0] * nr[0] + g->r[1] * nr[1] + g->r[2] * nr[2]) >> 12;
                     int my = (g->r[3] * nr[0] + g->r[4] * nr[1] + g->r[5] * nr[2]) >> 12;
                     colourT((uint32_t)g->light0[0] | (uint32_t)g->light0[1] << 8 | (uint32_t)g->light0[2] << 16, 1, 0x26);
-                    glTexCoord2t16(((mx >> 7) + 0x20) << 4, (((my >> 7) - 0x20) & 0xFF) << 4);
-                    glVertex3v16(v[0], v[1], v[2]);
+                    xTex(((mx >> 7) + 0x20) << 4, (((my >> 7) - 0x20) & 0xFF) << 4);
+                    xVtx(v[0], v[1], v[2]);
                 }
-                glEnd();
+                xEnd();
                 s_natPolys++;
             }
         }
-        if (inBegin) { glEnd(); inBegin = 0; }
+        if (inBegin) { xEnd(); inBegin = 0; }
     }
 }
 
@@ -864,29 +881,29 @@ static void natDraw(int cx, int cy)
             if (texd) {
                 unsigned key = (w[2] >> 16) | ((w[1] >> 16) << 16);
                 if (key != lastKey) {
-                    if (inBegin) { glEnd(); inBegin = 0; }
+                    if (inBegin) { xEnd(); inBegin = 0; }
                     ok = bindTex(w[2] >> 16, w[1] >> 16);
                     if (!ok) texOff();
                     lastKey = ok ? key : ~0u;
                 } else ok = 1;
             }
             if (trans) {
-                if (inBegin) { glEnd(); inBegin = 0; }
+                if (inBegin) { xEnd(); inBegin = 0; }
                 glPolyFmt(POLY_ALPHA(16) | cull | POLY_ID(1 + (s_polyId++ % 62)));
             }
-            if (!inBegin) { glBegin(nv == 4 ? GL_QUADS : GL_TRIANGLES); inBegin = 1; }
+            if (!inBegin) { xBegin(nv == 4 ? GL_QUADS : GL_TRIANGLES); inBegin = 1; }
             for (k = 0; k < nv; k++) {
                 unsigned j = nv == 4 ? order4[k] : k;
                 unsigned vn = (vi[j >> 1] >> ((j & 1) * 16)) & 0xFFFF;
                 const int16_t *v = g->vtx + vn * 4;
                 colourT(gour ? col[j] : col[0], ok, mode);
-                if (ok) glTexCoord2t16((uv[j] & 0xFF) << 4, ((uv[j] >> 8) & 0xFF) << 4);
-                glVertex3v16(v[0], v[1], v[2]);
+                if (ok) xTex((uv[j] & 0xFF) << 4, ((uv[j] >> 8) & 0xFF) << 4);
+                xVtx(v[0], v[1], v[2]);
             }
             s_natPolys++;
-            if (trans) { glEnd(); inBegin = 0; }
+            if (trans) { xEnd(); inBegin = 0; }
         }
-        if (inBegin) glEnd();
+        if (inBegin) xEnd();
     }
 }
 
