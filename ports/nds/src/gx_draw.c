@@ -118,7 +118,17 @@ static uint8_t s_pageBuf[256 * 256];
 static uint16_t s_pal[256];
 
 /* returns 1 and binds when the page can be drawn textured */
+static int bindTexImpl(unsigned tpage, unsigned clut);
+static int s_texMiss; /* set when the call had to convert a page */
 static int bindTex(unsigned tpage, unsigned clut)
+{
+    unsigned t0 = dsProfNow();
+    int r = bindTexImpl(tpage, clut);
+    if (s_texMiss) { g_prof[2] += dsProfNow() - t0; s_texMiss = 0; }
+    return r;
+}
+
+static int bindTexImpl(unsigned tpage, unsigned clut)
 {
     unsigned depth = (tpage >> 7) & 3, key = tpage & 0x19F;
     int i, tex, pal, n, px, py, r;
@@ -133,6 +143,7 @@ static int bindTex(unsigned tpage, unsigned clut)
             }
             return 1;
         }
+    s_texMiss = 1;
     px = (key & 15) * 64;
     py = (key & 16) ? 256 : 0;
     if (px < SH_X0 || s_tcN >= TEXCACHE) return 0;
@@ -297,7 +308,15 @@ static void line(unsigned code, uint32_t c0, uint32_t c1, int x0, int y0, int x1
     glEnd();
 }
 
+void dsGxDrawOtImpl(const uint32_t *org, unsigned n);
 void dsGxDrawOt(const uint32_t *org, unsigned n)
+{
+    unsigned t0 = dsProfNow();
+    dsGxDrawOtImpl(org, n);
+    g_prof[1] += dsProfNow() - t0;
+}
+
+void dsGxDrawOtImpl(const uint32_t *org, unsigned n)
 {
     const uint32_t *p = org + (n - 1);
     unsigned guard = 0;

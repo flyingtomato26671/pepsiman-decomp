@@ -15,6 +15,15 @@ static unsigned char s_timInfo[64] __attribute__((aligned(4)));
 extern volatile unsigned g_dsStage;
 extern unsigned g_gsNullSort[8][8];
 extern int g_gsDbg[40];
+unsigned g_prof[4];
+/* a free-running 32-bit tick counter on timers 2+3 (33.5 MHz) */
+unsigned dsProfNow(void) { return ((unsigned)TIMER3_DATA << 16) | TIMER2_DATA; }
+static void profInit(void)
+{
+    TIMER2_DATA = 0; TIMER3_DATA = 0;
+    TIMER2_CR = TIMER_ENABLE | TIMER_DIV_1;
+    TIMER3_CR = TIMER_ENABLE | TIMER_CASCADE;
+}
 static unsigned s_vbl;
 static uint8_t *s_pad; /* the game's pad buffer: two ports of 0x22 bytes (PadInitDirect) */
 
@@ -75,6 +84,12 @@ void dsPortWaitVBlank(int n)
             printf("T %d %d %d  R %d %d %d %d %d  \n", g_gsDbg[0], g_gsDbg[1], g_gsDbg[2], g_gsDbg[3], g_gsDbg[4], g_gsDbg[5], g_gsDbg[6], g_gsDbg[7]);
             printf("v0 %d %d %d -> %d %d z%d  \n", g_gsDbg[8], g_gsDbg[9], g_gsDbg[10], g_gsDbg[11], g_gsDbg[12], g_gsDbg[13]);
             printf("v1 %d %d %d -> %d %d z%d  \n", g_gsDbg[14], g_gsDbg[15], g_gsDbg[16], g_gsDbg[17], g_gsDbg[18], g_gsDbg[19]);
+            {
+                static unsigned lastF, lastP[4];
+                printf("ms: sort %u draw %u tex %u  fr %u    \n", (g_prof[0] - lastP[0]) / 33513, (g_prof[1] - lastP[1]) / 33513,
+                       (g_prof[2] - lastP[2]) / 33513, (unsigned)gFrameCount - lastF);
+                lastF = gFrameCount; lastP[0] = g_prof[0]; lastP[1] = g_prof[1]; lastP[2] = g_prof[2];
+            }
             printf("nv %d np %d WS.t %d %d %d  \n", g_gsDbg[20], g_gsDbg[21], g_gsDbg[22], g_gsDbg[23], g_gsDbg[24]);
         }
         if (s_log[0])
@@ -100,6 +115,7 @@ int main(void)
     consoleInit(NULL, 0, BgType_Text4bpp, BgSize_T_256x256, 8, 0, false, true);
     dsGxInit(); /* top screen: the 3D engine */
     gTimInfo = (int)s_timInfo;
+    profInit();
     printf("Pepsiman DS port\nM1: game main() on stubs\n");
     pepsi_main();
     printf("main() returned\n");

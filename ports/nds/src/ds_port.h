@@ -12,6 +12,8 @@ void dsDiscOpen(void);
 int dsDiscRead(int lba, int sectors, void *dst);
 void dsDiscStats(unsigned *reads, unsigned *sectors, int *lastLba);
 void dsGxInit(void);
+unsigned dsProfNow(void);
+extern unsigned g_prof[4]; /* 0 sort, 1 draw OT, 2 texture conversion: bus-clock ticks */
 void dsPadSetBuffer(uint8_t *buf);
 void dsGxLoadImage(int x, int y, int w, int h, const uint16_t *src);
 void dsGxSetClear(int r, int g, int b);

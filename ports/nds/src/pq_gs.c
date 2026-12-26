@@ -243,7 +243,16 @@ void GsLinkObject4(u_long tmd, GsDOBJ2 *objp, int n)
 
 /* Each run of equal primitive headers goes to the game's handler for its type: the columns of
  * gTmdSortFuncs are 0 lit, 6 unlit, 7 unlit and subdivided (attribute GsDIV, 0x200). */
+static void sortObject(GsDOBJ2 *objp, GsOT *otp, int shift, u_long *scratch);
+
 void GsSortObject4(GsDOBJ2 *objp, GsOT *otp, int shift, u_long *scratch)
+{
+    unsigned t0 = dsProfNow();
+    sortObject(objp, otp, shift, scratch);
+    g_prof[0] += dsProfNow() - t0;
+}
+
+static void sortObject(GsDOBJ2 *objp, GsOT *otp, int shift, u_long *scratch)
 {
     u_long *o = objp->tmd;
     SVECTOR *vtx;
