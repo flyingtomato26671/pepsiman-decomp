@@ -130,11 +130,15 @@ static void loadImageImpl(int x, int y, int w, int h, const uint16_t *src)
 #define NPAL8 120
 #define CONV_PER_FRAME 4
 #define VAR_SHARED 0xFFFFu
+#define VAR_DIRECT 0xFFFEu
 typedef struct { uint16_t tp, var; uint8_t state, depth; int8_t slot; unsigned last; } PgEnt; /* state 0 free, 1 resident, 2 did not fit this frame */
 typedef struct { uint16_t clut; uint8_t state, depth, ident; int16_t idx; unsigned last; } PlEnt;
 static PgEnt s_pg[NPG];
 static PlEnt s_pl[NPL];
 static uint32_t s_pgWord[NPG], s_plWord[NPL];
+static uint8_t s_plIdx[32768];      /* CLUT position -> palette entry (0xFF none): no scanning on the hot path */
+static uint8_t s_pgIdx[512];        /* page key -> shared / direct page entry (0xFF none) */
+static uint8_t s_idxInit;
 static uint8_t s_slotOwn[NSLOT];
 static uint8_t s_pal4Own[NPAL4], s_pal8Own[NPAL8];
 static int s_curPg = -1, s_curPl = -1, s_curTex = -1; /* s_curTex: -2 = texturing off */
@@ -150,6 +154,7 @@ static void texEvict(int i)
         for (k = 0; k < ns; k++) s_slotOwn[e->slot + k] = 0;
         g_texSt[5]++;
     }
+    if (e->var >= VAR_DIRECT && s_pgIdx[e->tp & 511] == i) s_pgIdx[e->tp & 511] = 0xFF;
     e->state = 0; e->tp = 0xFFFF;
     if (s_curPg == i) s_curPg = -1;
 }
@@ -161,6 +166,7 @@ static void palEvict(int i)
     if (p->state != 1) return;
     if (p->depth) s_pal8Own[p->idx] = 0; else s_pal4Own[p->idx] = 0;
     p->state = 0;
+    if (s_plIdx[p->clut & 32767] == i) s_plIdx[p->clut & 32767] = 0xFF;
     if (s_curPl == i) s_curPl = -1;
     for (k = 0; k < NPG; k++) /* pages remapped for this CLUT go with it */
         if (s_pg[k].state == 1 && s_pg[k].var == p->clut) texEvict(k);
@@ -272,7 +278,6 @@ static int buildPal(const uint16_t *cp, int n, uint16_t *pc, uint8_t *map)
 }
 
 /* 15-bit pages (64 x 256 texels = one slot): no palette; PlayStation 0x0000 is transparent, the DS wants alpha in bit 15 */
-#define VAR_DIRECT 0xFFFEu
 static int bindDirect(unsigned key)
 {
     int i, ent = -1, slot = -1, r, px = (key & 15) * 64, py = (key & 16) ? 256 : 0;
@@ -280,6 +285,7 @@ static int bindDirect(unsigned key)
     uint16_t *dst;
     unsigned w;
     if (px < SH_X0) { g_texSt[8]++; return 0; }
+    if (!s_idxInit) { memset(s_plIdx, 0xFF, sizeof s_plIdx); memset(s_pgIdx, 0xFF, sizeof s_pgIdx); s_idxInit = 1; }
     for (i = 0; i < NPG; i++)
         if (s_pg[i].state && s_pg[i].tp == key && s_pg[i].var == VAR_DIRECT) {
             if (s_pg[i].state == 2) {
@@ -355,8 +361,11 @@ static int bindTexImpl(unsigned tpage, unsigned clut)
     if (px < SH_X0) { g_texSt[8]++; return 0; }
 
     /* the palette */
-    for (i = 0; i < NPL; i++)
-        if (s_pl[i].state == 1 && s_pl[i].clut == clut && s_pl[i].depth == depth) { pl = i; break; }
+    if (!s_idxInit) { memset(s_plIdx, 0xFF, sizeof s_plIdx); memset(s_pgIdx, 0xFF, sizeof s_pgIdx); s_idxInit = 1; }
+    i = s_plIdx[clut & 32767];
+    if (i != 0xFF && s_pl[i].state == 1 && s_pl[i].clut == clut) {
+        if (s_pl[i].depth == depth) pl = i; else palEvict(i); /* the same CLUT read at the other depth */
+    }
     if (pl < 0) {
         int idx = -1;
         unsigned poff, w;
@@ -380,22 +389,31 @@ static int bindTexImpl(unsigned tpage, unsigned clut)
         if (depth) s_pal8Own[idx] = 1; else s_pal4Own[idx] = 1;
         s_pl[pl].clut = clut; s_pl[pl].depth = depth; s_pl[pl].idx = idx; s_pl[pl].state = 1;
         s_plWord[pl] = poff >> 4;
+        s_plIdx[clut & 32767] = (uint8_t)pl;
         g_texSt[9]++;
     }
     s_pl[pl].last = s_frameNo;
     var = s_pl[pl].ident ? VAR_SHARED : (int)clut;
 
     /* the page */
-    for (i = 0; i < NPG; i++)
-        if (s_pg[i].state && s_pg[i].tp == key && s_pg[i].var == var) {
+    if (var == VAR_SHARED) {
+        i = s_pgIdx[key];
+        if (i != 0xFF && s_pg[i].state && s_pg[i].tp == key && s_pg[i].var == var) {
             if (s_pg[i].state == 2) {
                 if (s_pg[i].last == s_frameNo) return 0; /* did not fit this frame: flat colour */
                 texEvict(i);                             /* try again */
+            } else pg = i;
+        }
+    } else {
+        for (i = 0; i < NPG; i++)
+            if (s_pg[i].state && s_pg[i].tp == key && s_pg[i].var == var) {
+                if (s_pg[i].state == 2) {
+                    if (s_pg[i].last == s_frameNo) return 0;
+                    texEvict(i);
+                } else pg = i;
                 break;
             }
-            pg = i;
-            break;
-        }
+    }
     if (pg >= 0 && s_pg[pg].state == 1) {
         s_pg[pg].last = s_frameNo;
         g_texSt[0]++;
@@ -417,6 +435,7 @@ static int bindTexImpl(unsigned tpage, unsigned clut)
                 /* full of pages this frame draws: flat until a later frame */
                 if (ent < 0) return 0;
                 s_pg[ent].tp = key; s_pg[ent].var = var; s_pg[ent].state = 2; s_pg[ent].last = s_frameNo;
+                if (var == VAR_SHARED) s_pgIdx[key] = (uint8_t)ent;
                 g_texSt[2]++;
                 return 0;
             }
@@ -459,6 +478,7 @@ static int bindTexImpl(unsigned tpage, unsigned clut)
         for (i = 0; i < ns; i++) s_slotOwn[slot + i] = (uint8_t)(ent + 1);
         s_pg[ent].tp = key; s_pg[ent].var = var; s_pg[ent].state = 1; s_pg[ent].depth = depth;
         s_pg[ent].slot = slot; s_pg[ent].last = s_frameNo;
+        if (var == VAR_SHARED) s_pgIdx[key] = (uint8_t)ent;
         g_texSt[1]++;
         lastKey = key; lastClut = clut; lastPg = ent; lastPl = pl;
         texUse(ent, pl);
@@ -589,7 +609,7 @@ void dsGxDrawOt(const uint32_t *org, unsigned n)
         LINE(11, "wait %u load %u disc %u", waitm, loadm, discm);
         LINE(12, "logic %u ms", tot > used ? tot - used : 0);
         LINE(20, "cnt %u 2D %u nat %u flush %u", (g_prof[6] - lastP[6]) / 33513, (g_prof[7] - lastP[7]) / 33513, (g_prof[8] - lastP[8]) / 33513, (g_prof[9] - lastP[9]) / 33513);
-        LINE(13, "nat g%u p%u 2d%u cull%d on%d", g_dsNatStat[0], g_dsNatStat[1], g_dsNatStat[2], g_dsNatCull, g_dsNatOn);
+        LINE(13, "nat g%u p%u 2d %u C=%d N=%d", g_dsNatStat[0], g_dsNatStat[1], g_dsNatStat[2], g_dsNatCull, g_dsNatOn);
         LINE(8, "cpu culled %u of %u", g_dsNatStat[4], g_dsNatStat[5]);
         LINE(14, "soft lit g%u p%u", g_gsCnt[2], g_gsCnt[3]);
         LINE(15, "soft unlit g%u p%u", g_gsCnt[4], g_gsCnt[5]);

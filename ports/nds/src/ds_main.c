@@ -42,7 +42,7 @@ static void dsPadPoll(void)
         unsigned d = keysDown();
         if ((k & KEY_L) && (k & KEY_R)) {
             if (d & KEY_SELECT) g_dsNatOn = !g_dsNatOn;           /* L+R+SELECT: hardware 3D on/off */
-            if (d & KEY_START) g_dsNatCull = (g_dsNatCull + 1) % 3; /* L+R+START: cull front/back/none */
+            if (d & KEY_START) g_dsNatCull = ((unsigned)g_dsNatCull + 1) % 3; /* L+R+START: cull front/back/none */
             if (d & (KEY_SELECT | KEY_START)) k &= ~(KEY_SELECT | KEY_START);
         }
     }
