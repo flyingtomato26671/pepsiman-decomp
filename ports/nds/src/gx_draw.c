@@ -243,9 +243,11 @@ static int s_texMiss; /* set when the call had to convert a page */
 static int bindTexImpl(unsigned tpage, unsigned clut);
 static int bindTex(unsigned tpage, unsigned clut)
 {
-    unsigned t0 = dsProfNow();
+    unsigned t0 = dsProfNow(), dt;
     int r = bindTexImpl(tpage, clut);
-    if (s_texMiss) { g_prof[2] += dsProfNow() - t0; s_texMiss = 0; }
+    dt = dsProfNow() - t0;
+    g_prof[11] += dt; /* every call */
+    if (s_texMiss) { g_prof[2] += dt; s_texMiss = 0; }
     return r;
 }
 
@@ -608,7 +610,10 @@ void dsGxDrawOt(const uint32_t *org, unsigned n)
         LINE(10, "sort %u draw %u tex %u", sortm, drawm, texm);
         LINE(11, "wait %u load %u disc %u", waitm, loadm, discm);
         LINE(12, "logic %u ms", tot > used ? tot - used : 0);
-        LINE(21, "keep %u dry %d", (g_prof[10] - lastP[10]) / 33513, g_dsDry);
+        {
+            unsigned natm = (g_prof[8] - lastP[8]) / 33513, keepm = (g_prof[10] - lastP[10]) / 33513, bindm = (g_prof[11] - lastP[11]) / 33513;
+            LINE(21, "keep %u bind %u emit %u dry %d", keepm, bindm, natm > keepm + bindm ? natm - keepm - bindm : 0, g_dsDry);
+        }
         LINE(20, "cnt %u 2D %u nat %u flush %u", (g_prof[6] - lastP[6]) / 33513, (g_prof[7] - lastP[7]) / 33513, (g_prof[8] - lastP[8]) / 33513, (g_prof[9] - lastP[9]) / 33513);
         LINE(13, "nat g%u p%u 2d %u C=%d N=%d", g_dsNatStat[0], g_dsNatStat[1], g_dsNatStat[2], g_dsNatCull, g_dsNatOn);
         LINE(8, "cpu culled %u of %u", g_dsNatStat[4], g_dsNatStat[5]);
