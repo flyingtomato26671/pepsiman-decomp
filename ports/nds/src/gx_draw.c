@@ -112,9 +112,11 @@ void dsGxLoadImage(int x, int y, int w, int h, const uint16_t *src)
     STAGE(2);
 }
 
-#define TEXCACHE 48
+#define TEXCACHE 96
 static struct { uint16_t tp, clut; int tex, pal; } s_tc[TEXCACHE];
 static int s_tcN, s_curTex = -1;
+static int s_failed;           /* a page did not fit in texture memory since the last reset */
+static unsigned s_frameNo, s_lastReset;
 static uint8_t s_pageBuf[256 * 256];
 static uint16_t s_pal[256];
 
@@ -137,6 +139,7 @@ static int bindTexImpl(unsigned tpage, unsigned clut)
     if (depth > 1) return 0;
     for (i = 0; i < s_tcN; i++)
         if (s_tc[i].tp == key && s_tc[i].clut == clut) {
+            if (s_tc[i].tex < 0) return 0; /* did not fit: flat colour until the next reset */
             if (s_curTex != i) {
                 glBindTexture(0, s_tc[i].tex);
                 glAssignColorTable(0, s_tc[i].pal);
@@ -190,7 +193,12 @@ static int bindTexImpl(unsigned tpage, unsigned clut)
     glBindTexture(0, tex);
     if (!glTexImage2D(0, 0, depth ? GL_RGB256 : GL_RGB16, TEXTURE_SIZE_256, TEXTURE_SIZE_256, 0,
                       TEXGEN_TEXCOORD | GL_TEXTURE_COLOR0_TRANSPARENT, s_pageBuf)) {
-        s_dirty = 1; /* texture memory is full: start over next frame */
+        /* texture memory is full: remember it (converting again for every polygon of the page
+         * cost seconds per frame); the cache starts over at most once every 2 s */
+        s_failed = 1;
+        s_tc[s_tcN].tp = key; s_tc[s_tcN].clut = clut; s_tc[s_tcN].tex = -1; s_tc[s_tcN].pal = 0;
+        s_tcN++;
+        s_curTex = -1;
         return 0;
     }
     STAGE(21);
@@ -593,7 +601,10 @@ void dsGxDrawOtImpl(const uint32_t *org, unsigned n)
     s_ofy = 120;
     ortho2d();
     STAGE(11);
-    if (s_dirty) { glResetTextures(); s_tcN = 0; s_dirty = 0; }
+    s_frameNo++;
+    if (s_dirty || (s_failed && s_frameNo - s_lastReset >= 60)) {
+        glResetTextures(); s_tcN = 0; s_dirty = 0; s_failed = 0; s_lastReset = s_frameNo;
+    }
     s_curTex = -1;
     s_tp = 0;
     n2d = count2d(org, n);
