@@ -245,7 +245,7 @@ void GsMapModelingData(u_long *p)
 
 void GsLinkObject4(u_long tmd, GsDOBJ2 *objp, int n)
 {
-    objp->tmd = (u_long *)(tmd + 8 + n * 28);
+    objp->tmd = (u_long *)(tmd + n * 28); /* tmd = the first object entry (id, flags, count skipped) */
 }
 
 /* Each run of equal primitive headers goes to the game's handler for its type: the columns of
