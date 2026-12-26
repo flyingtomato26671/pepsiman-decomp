@@ -16,8 +16,8 @@ volatile unsigned g_dsStage, g_dsStageArg[4]; /* last place reached, shown by th
 #define RAM_BASE 0x02000000u
 #define END_TAG 0xFFFFFFu
 
-/* vertex units: 1 unit = 64 DS pixels, so 256 px = 4.0 = 4<<12 */
-#define PXU(v) ((int)(v) * 205 >> 2) /* PS1 pixel -> 1/64 DS pixel (x 51.25) */
+/* vertex units: 1 unit = 256 DS pixels, so 256 px = 1.0 = 1<<12; v16 reaches +-2048 px */
+#define PXU(v) ((int)(v) * 205 >> 4) /* PS1 pixel -> 1/16 DS pixel (x 12.8): +-1024 stays inside s16 */
 
 static int s_ofx = 160, s_ofy = 120; /* PS1 draw offset (the Gs library centres the origin) */
 static int s_z;                      /* later primitives are nearer */
@@ -43,7 +43,7 @@ void dsGxInit(void)
     glViewport(0, 0, 255, 191);
     glMatrixMode(GL_PROJECTION);
     glLoadIdentity();
-    glOrthof32(0, 4 << 12, 3 << 12, 0, -(1 << 12), 1 << 12);
+    glOrthof32(0, 1 << 12, 3 << 10, 0, -(1 << 12), 1 << 12);
     glMatrixMode(GL_MODELVIEW);
     glLoadIdentity();
 }
