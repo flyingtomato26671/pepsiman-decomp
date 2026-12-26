@@ -20,4 +20,7 @@ void dsGxSetClear(int r, int g, int b);
 void dsGxSetOffset(int x, int y);
 unsigned dsGxPrims(void);
 void dsGxDrawOt(const uint32_t *org, unsigned n);
+int dsGxNatGroup(const int32_t *r9, const int32_t *t3, const uint32_t *prim, const int16_t *vtx, unsigned n, int h);
+extern int g_dsNatOn, g_dsNatCull;
+extern unsigned g_dsNatStat[4]; /* groups, polygons, 2D prims, groups refused */
 #endif

@@ -245,6 +245,31 @@ void GsLinkObject4(u_long tmd, GsDOBJ2 *objp, int n)
  * gTmdSortFuncs are 0 lit, 6 unlit, 7 unlit and subdivided (attribute GsDIV, 0x200). */
 static void sortObject(GsDOBJ2 *objp, GsOT *otp, int shift, u_long *scratch);
 
+/* Records an unlit group for the hardware path and links its marker into the OT at the object's
+ * depth (one slot short of the farthest, so a backdrop stays behind). */
+static int dsNatTry(MATRIX *rm, int h, unsigned char *prim, SVECTOR *vtx, unsigned n, int shift, GsOT *otp, PACKET **pktp)
+{
+    int32_t r9[9], t3[3], i, j, gi, zi, maxi;
+    u_long *mk, *slot;
+    for (i = 0; i < 3; i++) {
+        for (j = 0; j < 3; j++) r9[i * 3 + j] = rm->m[i][j];
+        t3[i] = rm->t[i];
+    }
+    gi = dsGxNatGroup(r9, t3, (const uint32_t *)prim, (const int16_t *)vtx, n, h);
+    if (gi < 0) return 0;
+    maxi = (1 << otp->length) - 1;
+    zi = rm->t[2] >> shift;
+    if (zi > maxi - 1) zi = maxi - 1;
+    if (zi < 0) zi = 0;
+    slot = (u_long *)otp->org + zi;
+    mk = (u_long *)*pktp;
+    mk[0] = (1u << 24) | (slot[0] & 0xFFFFFF);
+    mk[1] = 0xFE000000u | (u_long)gi;
+    slot[0] = (slot[0] & 0xFF000000u) | ((u_long)mk & 0xFFFFFF);
+    *pktp = (PACKET *)(mk + 2);
+    return 1;
+}
+
 void GsSortObject4(GsDOBJ2 *objp, GsOT *otp, int shift, u_long *scratch)
 {
     unsigned t0 = dsProfNow();
@@ -260,33 +285,15 @@ static void sortObject(GsDOBJ2 *objp, GsOT *otp, int shift, u_long *scratch)
     unsigned char *prim;
     long left;
     PACKET *pkt = GsOUT_PACKET_P;
+    MATRIX rm;
+    int geomH;
     (void)scratch;
     if (!o || (objp->attribute & GsDOFF))
         return;
     vtx = (SVECTOR *)o[0];
     nrm = (SVECTOR *)o[2];
-    {
-        /* first vertices through the GTE as it is set now */
-        int k;
-        MATRIX rm;
-        unsigned sxy[2], sz[2];
-        long fl;
-        gte_ReadRotMatrix(&rm);
-        for (k = 0; k < 3; k++) g_gsDbg[k] = rm.t[k];
-        g_gsDbg[3] = rm.m[0][0]; g_gsDbg[4] = rm.m[1][1]; g_gsDbg[5] = rm.m[2][2];
-        g_gsDbg[6] = rm.m[0][1]; g_gsDbg[7] = rm.m[2][0];
-        for (k = 0; k < 2; k++) {
-            gte_ldv0(&vtx[k]);
-            gte_rtps();
-            gte_stsxy(&sxy[k]);
-            gte_stsz(&sz[k]);
-            g_gsDbg[8 + k * 6] = vtx[k].vx; g_gsDbg[9 + k * 6] = vtx[k].vy; g_gsDbg[10 + k * 6] = vtx[k].vz;
-            g_gsDbg[11 + k * 6] = (short)(sxy[k] & 0xFFFF); g_gsDbg[12 + k * 6] = (short)(sxy[k] >> 16);
-            g_gsDbg[13 + k * 6] = sz[k];
-        }
-        g_gsDbg[20] = (int)o[1]; g_gsDbg[21] = (int)o[5]; g_gsDbg[22] = s_ws.t[0]; g_gsDbg[23] = s_ws.t[1]; g_gsDbg[24] = s_ws.t[2];
-        (void)fl;
-    }
+    gte_ReadRotMatrix(&rm);
+    gte_ReadGeomScreen(&geomH);
     prim = (unsigned char *)o[4];
     left = (long)o[5];
     while (left > 0) {
@@ -300,7 +307,9 @@ static void sortObject(GsDOBJ2 *objp, GsOT *otp, int shift, u_long *scratch)
             type = ((mode & 4) ? 2 : 0) | ((mode & 0x10) ? 1 : 0) | ((mode & 8) ? 4 : 0);
             col = (flag & 1) ? ((objp->attribute & 0xE00) ? 7 : 6) : 0;
             fn = gTmdSortFuncs[type][col];
-            if (fn) {
+            if (col != 0 && fn && dsNatTry(&rm, geomH, prim, vtx, n, shift, otp, &pkt)) {
+                /* drawn by the hardware: a marker is in the OT */
+            } else if (fn) {
                 if (col == 0)
                     pkt = (PACKET *)fn(prim, vtx, nrm, pkt, n, shift, otp);
                 else

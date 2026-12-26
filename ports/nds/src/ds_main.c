@@ -38,6 +38,14 @@ static void dsPadPoll(void)
         return;
     scanKeys();
     k = keysHeld();
+    {
+        unsigned d = keysDown();
+        if ((k & KEY_L) && (k & KEY_R)) {
+            if (d & KEY_SELECT) g_dsNatOn = !g_dsNatOn;           /* L+R+SELECT: hardware 3D on/off */
+            if (d & KEY_START) g_dsNatCull = (g_dsNatCull + 1) % 3; /* L+R+START: cull front/back/none */
+            if (d & (KEY_SELECT | KEY_START)) k &= ~(KEY_SELECT | KEY_START);
+        }
+    }
     if (k & KEY_SELECT) b2 &= ~0x01;
     if (k & KEY_START)  b2 &= ~0x08;
     if (k & KEY_UP)     b2 &= ~0x10;
@@ -90,7 +98,7 @@ void dsPortWaitVBlank(int n)
                        (g_prof[2] - lastP[2]) / 33513, (unsigned)gFrameCount - lastF);
                 lastF = gFrameCount; lastP[0] = g_prof[0]; lastP[1] = g_prof[1]; lastP[2] = g_prof[2];
             }
-            printf("nv %d np %d WS.t %d %d %d  \n", g_gsDbg[20], g_gsDbg[21], g_gsDbg[22], g_gsDbg[23], g_gsDbg[24]);
+            printf("nat %d cull %d: grp %u poly %u 2d %u refused %u   \n", g_dsNatOn, g_dsNatCull, g_dsNatStat[0], g_dsNatStat[1], g_dsNatStat[2], g_dsNatStat[3]);
         }
         if (s_log[0])
             printf("text: %-24.24s\n", s_log);

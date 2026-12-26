@@ -20,7 +20,7 @@ volatile unsigned g_dsStage, g_dsStageArg[4]; /* last place reached, shown by th
 #define PXU(v) ((int)(v) * 205 >> 4) /* PS1 pixel -> 1/16 DS pixel (x 12.8): +-1024 stays inside s16 */
 
 static int s_ofx = 160, s_ofy = 120; /* PS1 draw offset (the Gs library centres the origin) */
-static int s_z;                      /* later primitives are nearer */
+static int s_z;                      /* depth of the 2D layer being drawn: far (backdrop) or near (overlay) */
 static int s_clr = 0, s_clg = 0, s_clb = 0;
 static unsigned s_prims, s_polyId;
 static int s_inited;
@@ -218,16 +218,14 @@ static inline void colourT(uint32_t w, int tex, unsigned code)
     glColor(RGB15(r > 31 ? 31 : r, g > 31 ? 31 : g, b > 31 ? 31 : b));
 }
 
+/* 2D primitives are translucent (alpha 30, so they never write depth), each with its own polygon
+ * ID so they blend over each other, and keep submission order (GL_TRANS_MANUALSORT). */
 static void polyBegin(unsigned code, int quad)
 {
-    unsigned alpha = (code & 2) ? 16 : 31;
-    unsigned id = 0;
-    if (alpha < 31) {
-        id = 1 + (s_polyId++ % 62);
-    }
+    unsigned alpha = (code & 2) ? 16 : 30;
+    unsigned id = 1 + (s_polyId++ % 62);
     glPolyFmt(POLY_ALPHA(alpha) | POLY_CULL_NONE | POLY_ID(id));
     glBegin(quad ? GL_QUADS : GL_TRIANGLES);
-    s_z += 2;
     s_prims++;
 }
 
@@ -316,26 +314,146 @@ void dsGxDrawOt(const uint32_t *org, unsigned n)
     g_prof[1] += dsProfNow() - t0;
 }
 
-void dsGxDrawOtImpl(const uint32_t *org, unsigned n)
+/* ---- native 3D: unlit TMD groups drawn by the hardware ---------------------------------------
+ * GsSortObject4 records a group (matrix, primitive and vertex pointers) and links a marker packet
+ * {len 1 | link, 0xFE000000 | index} into the OT at the object's depth. The drawing walks the OT up
+ * to the first marker (backdrops, 2D far), then draws every recorded group with the geometry engine
+ * (depth buffer, culling, perspective-correct textures), then the rest of the OT (overlays). */
+#define NAT_MAX 384
+typedef struct {
+    int32_t r[9], t[3];
+    const uint32_t *prim;
+    const int16_t *vtx;
+    uint32_t hdr, n;
+    int32_t h;
+} NatGrp;
+static NatGrp s_nat[NAT_MAX];
+static unsigned s_natN, s_natPolys, s_natCap;
+int g_dsNatOn = 1;
+int g_dsNatCull = 0; /* 0 cull front (PS1-visible = GL back), 1 cull back, 2 none */
+unsigned g_dsNatStat[4]; /* groups, polygons, 2D prims, groups refused */
+
+int dsGxNatGroup(const int32_t *r9, const int32_t *t3, const uint32_t *prim, const int16_t *vtx, unsigned n, int h)
+{
+    NatGrp *g;
+    int i;
+    if (!g_dsNatOn || s_natN >= NAT_MAX) { g_dsNatStat[3]++; return -1; }
+    g = &s_nat[s_natN];
+    for (i = 0; i < 9; i++) g->r[i] = r9[i];
+    for (i = 0; i < 3; i++) g->t[i] = t3[i];
+    g->prim = prim; g->vtx = vtx; g->hdr = prim[0]; g->n = n; g->h = h;
+    return (int)s_natN++;
+}
+
+/* ndc z = A + B / z_world: near 100 -> -0.99, infinity -> 0.90; the 2D layers sit at -1 and +0.977 */
+#define NAT_A 3698
+#define NAT_B (-3029)
+
+static void natProj(int h, int cx, int cy)
+{
+    m4x4 p;
+    memset(&p, 0, sizeof p);
+    p.m[0] = h * 128 / 5;
+    p.m[5] = -(h * 512 / 15);
+    p.m[8] = (cx - 160) * 128 / 5;
+    p.m[9] = -((cy - 120) * 512 / 15);
+    p.m[10] = NAT_A;
+    p.m[11] = 4096;
+    p.m[14] = NAT_B;
+    glMatrixMode(GL_PROJECTION);
+    glLoadMatrix4x4(&p);
+    glMatrixMode(GL_MODELVIEW);
+}
+
+static void ortho2d(void)
+{
+    glMatrixMode(GL_PROJECTION);
+    glLoadIdentity();
+    glOrthof32(0, 1 << 12, 3 << 10, 0, -(1 << 12), 1 << 12);
+    glMatrixMode(GL_MODELVIEW);
+    glLoadIdentity();
+}
+
+static void natDraw(int cx, int cy)
+{
+    static const uint8_t order4[4] = {0, 1, 3, 2};
+    unsigned gi;
+    int lastH = -1;
+    unsigned lastKey = ~0u;
+    for (gi = 0; gi < s_natN; gi++) {
+        const NatGrp *g = &s_nat[gi];
+        unsigned ilen = (g->hdr >> 8) & 0xFF, flag = (g->hdr >> 16) & 0xFF, mode = g->hdr >> 24;
+        unsigned stride = ilen + 1, nv = (mode & 8) ? 4 : 3, i, k, inBegin = 0, cull;
+        int texd = (mode & 4) != 0, gour = (mode & 0x10) != 0, trans = (mode & 2) != 0;
+        m4x3 mv;
+        if (s_natPolys >= s_natCap) break;
+        if (g->h != lastH) { natProj(g->h, cx, cy); lastH = g->h; }
+        mv.m[0] = g->r[0] * 16; mv.m[1] = g->r[3] * 16; mv.m[2] = g->r[6] * 16;
+        mv.m[3] = g->r[1] * 16; mv.m[4] = g->r[4] * 16; mv.m[5] = g->r[7] * 16;
+        mv.m[6] = g->r[2] * 16; mv.m[7] = g->r[5] * 16; mv.m[8] = g->r[8] * 16;
+        mv.m[9] = g->t[0] * 16; mv.m[10] = g->t[1] * 16; mv.m[11] = g->t[2] * 16;
+        glLoadMatrix4x3(&mv);
+        cull = (flag & 2) ? POLY_CULL_NONE : g_dsNatCull == 0 ? POLY_CULL_FRONT : g_dsNatCull == 1 ? POLY_CULL_BACK : POLY_CULL_NONE;
+        if (!texd) { texOff(); lastKey = ~0u; }
+        if (!trans) glPolyFmt(POLY_ALPHA(31) | cull | POLY_ID(0));
+        for (i = 0; i < g->n && s_natPolys < s_natCap; i++) {
+            const uint32_t *w = g->prim + i * stride;
+            const uint32_t *uv = w + 1, *col, *vi;
+            int ok = 0;
+            unsigned idx = 1;
+            if (texd) idx += nv;
+            col = w + idx;
+            idx += gour ? nv : 1;
+            vi = w + idx;
+            if (texd) {
+                unsigned key = (w[2] >> 16) | ((w[1] >> 16) << 16);
+                if (key != lastKey) {
+                    if (inBegin) { glEnd(); inBegin = 0; }
+                    ok = bindTex(w[2] >> 16, w[1] >> 16);
+                    if (!ok) texOff();
+                    lastKey = ok ? key : ~0u;
+                } else ok = 1;
+            }
+            if (trans) {
+                if (inBegin) { glEnd(); inBegin = 0; }
+                glPolyFmt(POLY_ALPHA(16) | cull | POLY_ID(1 + (s_polyId++ % 62)));
+            }
+            if (!inBegin) { glBegin(nv == 4 ? GL_QUADS : GL_TRIANGLES); inBegin = 1; }
+            for (k = 0; k < nv; k++) {
+                unsigned j = nv == 4 ? order4[k] : k;
+                unsigned vn = (vi[j >> 1] >> ((j & 1) * 16)) & 0xFFFF;
+                const int16_t *v = g->vtx + vn * 4;
+                colourT(gour ? col[j] : col[0], ok, mode);
+                if (ok) glTexCoord2t16((uv[j] & 0xFF) << 4, ((uv[j] >> 8) & 0xFF) << 4);
+                glVertex3v16(v[0], v[1], v[2]);
+            }
+            s_natPolys++;
+            if (trans) { glEnd(); inBegin = 0; }
+        }
+        if (inBegin) glEnd();
+    }
+}
+
+static unsigned count2d(const uint32_t *org, unsigned n)
 {
     const uint32_t *p = org + (n - 1);
+    unsigned c = 0, guard = 0;
+    for (;;) {
+        uint32_t tag = p[0];
+        if (tag >> 24) {
+            unsigned code = p[1] >> 24;
+            if (code >= 0x20 && code < 0xE0) c++;
+        }
+        if ((tag & 0xFFFFFF) == END_TAG || ++guard > 200000) break;
+        p = (const uint32_t *)(RAM_BASE | (tag & 0xFFFFFF));
+    }
+    return c;
+}
+
+/* Draws the 2D primitives from node p on. With stop set, returns the first marker node (not drawn). */
+static const uint32_t *walk(const uint32_t *p, int stop)
+{
     unsigned guard = 0;
-
-    STAGE(10);
-    dsGxInit();
-    glClearColor(s_clr >> 3, s_clg >> 3, s_clb >> 3, 31);
-    glClearPolyID(63);
-    s_z = -4000;
-    s_prims = 0;
-    s_polyId = 0;
-    s_ofx = 160;
-    s_ofy = 120;
-    glLoadIdentity();
-    STAGE(11);
-    if (s_dirty) { glResetTextures(); s_tcN = 0; s_dirty = 0; }
-    s_curTex = -1;
-    s_tp = 0;
-
     for (;;) {
         uint32_t tag = p[0];
         unsigned len = tag >> 24;
@@ -343,8 +461,12 @@ void dsGxDrawOtImpl(const uint32_t *org, unsigned n)
             uint32_t w1 = p[1];
             unsigned code = w1 >> 24;
             uint32_t c[4], xy[4], uv[4];
-            if (s_z > 4000 || s_prims >= 1800)
-                goto next; /* the 3D engine's per-frame limits */
+            if (code == 0xFE) {
+                if (stop) return p;
+                goto next;
+            }
+            if (s_prims + s_natPolys >= 2040)
+                goto next; /* the 3D engine's per-frame limit */
             switch (code & 0xFC) {
             case 0x20: /* F3 */
                 c[0] = c[1] = c[2] = w1;
@@ -442,6 +564,43 @@ void dsGxDrawOtImpl(const uint32_t *org, unsigned n)
             break;
         p = (const uint32_t *)(RAM_BASE | (tag & 0xFFFFFF));
     }
+    return 0;
+}
+
+void dsGxDrawOtImpl(const uint32_t *org, unsigned n)
+{
+    const uint32_t *mk;
+    unsigned n2d;
+
+    STAGE(10);
+    dsGxInit();
+    glClearColor(s_clr >> 3, s_clg >> 3, s_clb >> 3, 31);
+    glClearPolyID(63);
+    s_prims = 0;
+    s_polyId = 0;
+    s_natPolys = 0;
+    s_ofx = 160;
+    s_ofy = 120;
+    ortho2d();
+    STAGE(11);
+    if (s_dirty) { glResetTextures(); s_tcN = 0; s_dirty = 0; }
+    s_curTex = -1;
+    s_tp = 0;
+    n2d = count2d(org, n);
+    s_natCap = n2d >= 2040 ? 0 : 2040 - n2d;
+
+    s_z = -4000; /* backdrop: behind the world (ndc +0.977) */
+    mk = walk(org + (n - 1), 1);
+    if (mk) {
+        STAGE(14);
+        natDraw(s_ofx, s_ofy);
+        ortho2d();
+        s_curTex = -1;
+        s_z = 4095; /* overlay: in front of the world */
+        walk(mk, 0);
+    }
+    g_dsNatStat[0] = s_natN; g_dsNatStat[1] = s_natPolys; g_dsNatStat[2] = s_prims;
+    s_natN = 0;
     STAGE(12);
     glFlush(GL_TRANS_MANUALSORT);
     STAGE(13);
