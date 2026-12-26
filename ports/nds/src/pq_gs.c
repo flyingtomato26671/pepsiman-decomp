@@ -83,19 +83,9 @@ void GsInitCoordinate2(GsCOORDINATE2 *super, GsCOORDINATE2 *base)
     base->super = super;
 }
 
-static void coordMatrix(GsCOORDINATE2 *c)
-{
-    if (c->flg == 0 && c->param) {
-        GsCOORD2PARAM *p = c->param;
-        RotMatrix(&p->rotate, &c->coord);
-        if (p->scale.vx != 0x1000 || p->scale.vy != 0x1000 || p->scale.vz != 0x1000)
-            ScaleMatrix(&c->coord, &p->scale);
-        c->coord.t[0] = p->trans.vx;
-        c->coord.t[1] = p->trans.vy;
-        c->coord.t[2] = p->trans.vz;
-        c->flg = 1;
-    }
-}
+/* The library never reads `param`: the game builds `coord` itself (RotMatrix / ScaleMatrix /
+ * TransMatrix in SetTodPacket) and sets flg = 0 to say it changed. */
+static void coordMatrix(GsCOORDINATE2 *c) { c->flg = 1; }
 
 void GsGetLw(GsCOORDINATE2 *coord, MATRIX *m)
 {
