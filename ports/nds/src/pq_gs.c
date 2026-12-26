@@ -77,10 +77,9 @@ void GsInitCoordinate2(GsCOORDINATE2 *super, GsCOORDINATE2 *base)
 {
     matIdent(&base->coord);
     matIdent(&base->workm);
+    /* param is the caller's (InitTodObjTable sets it before and after) */
     base->flg = 0;
-    base->param = 0;
     base->super = super;
-    base->sub = 0;
 }
 
 static void coordMatrix(GsCOORDINATE2 *c)
