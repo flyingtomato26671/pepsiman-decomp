@@ -26,5 +26,5 @@ int dsGxNatGroup(const int32_t *r9, const int32_t *t3, const uint32_t *prim, con
 int dsGxNatGroupLit(const int32_t *r9, const int32_t *t3, const uint32_t *prim, const int16_t *vtx, const int16_t *nrm, unsigned n, int h, int kind,
                     const int32_t *llm, const int32_t *lcm, const int32_t *bk, const int32_t *light0);
 extern int g_dsNatOn, g_dsNatCull;
-extern unsigned g_dsNatStat[4]; /* groups, polygons, 2D prims, groups refused */
+extern unsigned g_dsNatStat[6]; /* groups, polygons, 2D prims, groups refused */
 #endif

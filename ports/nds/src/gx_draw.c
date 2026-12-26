@@ -590,6 +590,7 @@ void dsGxDrawOt(const uint32_t *org, unsigned n)
         LINE(12, "logic %u ms", tot > used ? tot - used : 0);
         LINE(20, "cnt %u 2D %u nat %u flush %u", (g_prof[6] - lastP[6]) / 33513, (g_prof[7] - lastP[7]) / 33513, (g_prof[8] - lastP[8]) / 33513, (g_prof[9] - lastP[9]) / 33513);
         LINE(13, "nat g%u p%u 2d%u cull%d on%d", g_dsNatStat[0], g_dsNatStat[1], g_dsNatStat[2], g_dsNatCull, g_dsNatOn);
+        LINE(8, "cpu culled %u of %u", g_dsNatStat[4], g_dsNatStat[5]);
         LINE(14, "soft lit g%u p%u", g_gsCnt[2], g_gsCnt[3]);
         LINE(15, "soft unlit g%u p%u", g_gsCnt[4], g_gsCnt[5]);
         LINE(16, "tex hit %u pg %u pal %u", g_texSt[0], g_texSt[1], g_texSt[9]);
@@ -609,7 +610,7 @@ void dsGxDrawOt(const uint32_t *org, unsigned n)
  * {len 1 | link, 0xFE000000 | index} into the OT at the object's depth. The drawing walks the OT up
  * to the first marker (backdrops, 2D far), then draws every recorded group with the geometry engine
  * (depth buffer, culling, perspective-correct textures), then the rest of the OT (overlays). */
-#define NAT_MAX 384
+#define NAT_MAX 576
 typedef struct {
     int32_t r[9], t[3];
     const uint32_t *prim;
@@ -625,7 +626,7 @@ static NatGrp s_nat[NAT_MAX];
 static unsigned s_natN, s_natPolys, s_natCap;
 int g_dsNatOn = 1;
 int g_dsNatCull = 0; /* 0 cull front (PS1-visible = GL back), 1 cull back, 2 none */
-unsigned g_dsNatStat[4];
+unsigned g_dsNatStat[6];
 
 int dsGxNatGroup(const int32_t *r9, const int32_t *t3, const uint32_t *prim, const int16_t *vtx, unsigned n, int h)
 {
@@ -682,6 +683,46 @@ static void ortho2d(void)
 }
 
 
+
+/* ---- CPU pre-filter: a polygon the geometry engine would reject costs it as much as one it draws, so the
+ * obvious ones are dropped before they are sent: all corners behind the near plane or beyond one side of the
+ * view, or facing away (no divisions: the sign of dot(normal, corner) in camera space). ---- */
+static unsigned s_natCulled, s_natSeen;
+static int natKeep(const NatGrp *g, const unsigned *vn, unsigned nv, int dbl)
+{
+    int cx[4], cy[4], cz[4], i, H = g->h;
+    unsigned outN = 1, outL = 1, outR = 1, outT = 1, outB = 1, behind = 0;
+    s_natSeen++;
+    for (i = 0; i < (int)nv; i++) {
+        const int16_t *v = g->vtx + vn[i] * 4;
+        int x = v[0], y = v[1], z = v[2];
+        cx[i] = ((g->r[0] * x + g->r[1] * y + g->r[2] * z) >> 12) + g->t[0];
+        cy[i] = ((g->r[3] * x + g->r[4] * y + g->r[5] * z) >> 12) + g->t[1];
+        cz[i] = ((g->r[6] * x + g->r[7] * y + g->r[8] * z) >> 12) + g->t[2];
+        if (cz[i] > 64) outN = 0;
+        if (cz[i] <= 0) behind = 1;
+    }
+    if (outN) { s_natCulled++; return 0; }
+    if (!behind) {
+        for (i = 0; i < (int)nv; i++) {
+            long long zx = 200LL * cz[i], zy = 150LL * cz[i]; /* a little wider than the 320 x 240 view */
+            if ((long long)cx[i] * H >= -zx) outL = 0;
+            if ((long long)cx[i] * H <= zx) outR = 0;
+            if ((long long)cy[i] * H >= -zy) outT = 0;
+            if ((long long)cy[i] * H <= zy) outB = 0;
+        }
+        if (outL | outR | outT | outB) { s_natCulled++; return 0; }
+    }
+    if (!dbl && g_dsNatCull != 2 && !behind) {
+        long long ax = (cx[1] - cx[0]) >> 3, ay = (cy[1] - cy[0]) >> 3, az = (cz[1] - cz[0]) >> 3;
+        long long bx = (cx[2] - cx[0]) >> 3, by = (cy[2] - cy[0]) >> 3, bz = (cz[2] - cz[0]) >> 3;
+        long long nx = ay * bz - az * by, ny = az * bx - ax * bz, nz = ax * by - ay * bx;
+        long long d = nx * (cx[0] >> 3) + ny * (cy[0] >> 3) + nz * (cz[0] >> 3);
+        if (g_dsNatCull == 0 ? d <= 0 : d >= 0) { s_natCulled++; return 0; }
+    }
+    return 1;
+}
+
 /* The PlayStation's GTE lighting of one normal (NCCT with colour 0x80): ambient + colours x max(0, light . n), 0x80 = neutral. Returns r | g << 8 | b << 16. */
 static inline uint32_t litWord(const NatGrp *g, const int16_t *n)
 {
@@ -708,6 +749,11 @@ static void natLit(const NatGrp *g, unsigned cull)
         for (i = 0; i < g->n && s_natPolys < s_natCap; i++) {
             const uint32_t *w = g->prim + i * stride, *uv = w + 1, *nn = w + 1 + nv;
             int ok;
+            {
+                unsigned vn[4], q;
+                for (q = 0; q < nv; q++) vn[q] = nn[q] >> 16;
+                if (!natKeep(g, vn, nv, (g->hdr >> 16) & 2)) continue;
+            }
             if (pass == 0) {
                 unsigned key = (uv[1] >> 16) | ((uv[0] >> 16) << 16);
                 if (key != lastKey) {
@@ -789,6 +835,11 @@ static void natDraw(int cx, int cy)
             col = w + idx;
             idx += gour ? nv : 1;
             vi = w + idx;
+            {
+                unsigned vn[4], q;
+                for (q = 0; q < nv; q++) vn[q] = (vi[q >> 1] >> ((q & 1) * 16)) & 0xFFFF;
+                if (!natKeep(g, vn, nv, flag & 2)) continue;
+            }
             if (texd) {
                 unsigned key = (w[2] >> 16) | ((w[1] >> 16) << 16);
                 if (key != lastKey) {
@@ -963,6 +1014,7 @@ void dsGxDrawOtImpl(const uint32_t *org, unsigned n)
     s_prims = 0;
     s_polyId = 0;
     s_natPolys = 0;
+    s_natCulled = s_natSeen = 0;
     s_ofx = 160;
     s_ofy = 120;
     ortho2d();
@@ -992,7 +1044,7 @@ void dsGxDrawOtImpl(const uint32_t *org, unsigned n)
         walk(mk, 0);
         g_prof[7] += dsProfNow() - t;
     }
-    g_dsNatStat[0] = s_natN; g_dsNatStat[1] = s_natPolys; g_dsNatStat[2] = s_prims;
+    g_dsNatStat[0] = s_natN; g_dsNatStat[1] = s_natPolys; g_dsNatStat[2] = s_prims; g_dsNatStat[4] = s_natCulled; g_dsNatStat[5] = s_natSeen;
     s_natN = 0;
     STAGE(12);
     t = dsProfNow();
