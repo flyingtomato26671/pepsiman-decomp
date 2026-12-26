@@ -777,7 +777,8 @@ static int natKeep(const NatGrp *g, unsigned gi, const unsigned *vn, unsigned nv
 
 /* The PlayStation's GTE lighting of one normal (NCCT with colour 0x80): ambient + colours x max(0, light . n), 0x80 = neutral. Returns r | g << 8 | b << 16. */
 
-/* L+R+X: "dry" mode, the whole native pass runs but sends nothing to the geometry engine: the time left is the CPU's alone */
+/* L+R+X cycles g_dsDry (timing only): 1 nothing is sent to the geometry engine, 2 also no texture / vertex work after the filter,
+ * 3 also no filter (only the loops and the matrices); the picture disappears */
 int g_dsDry;
 static inline void xBegin(int m) { if (!g_dsDry) glBegin(m); }
 static inline void xEnd(void) { if (!g_dsDry) glEnd(); }
@@ -829,7 +830,8 @@ static void natLit(const NatGrp *g, unsigned gi, unsigned cull)
             {
                 unsigned vn[4], q;
                 for (q = 0; q < nv; q++) vn[q] = nn[q] >> 16;
-                if (!natKeep(g, gi, vn, nv, (g->hdr >> 16) & 2)) continue;
+                if (g_dsDry >= 3 || !natKeep(g, gi, vn, nv, (g->hdr >> 16) & 2)) continue;
+                if (g_dsDry == 2) continue;
             }
             if (pass == 0) {
                 unsigned key = (uv[1] >> 16) | ((uv[0] >> 16) << 16);
@@ -915,7 +917,8 @@ static void natDraw(int cx, int cy)
             {
                 unsigned vn[4], q;
                 for (q = 0; q < nv; q++) vn[q] = (vi[q >> 1] >> ((q & 1) * 16)) & 0xFFFF;
-                if (!natKeep(g, gi, vn, nv, flag & 2)) continue;
+                if (g_dsDry >= 3 || !natKeep(g, gi, vn, nv, flag & 2)) continue;
+                if (g_dsDry == 2) continue;
             }
             if (texd) {
                 unsigned key = (w[2] >> 16) | ((w[1] >> 16) << 16);
