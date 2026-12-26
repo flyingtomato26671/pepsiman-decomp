@@ -75,6 +75,7 @@ static void norm3(long long x, long long y, long long z, int *o)
 /* ---- coordinates ------------------------------------------------------------------------- */
 void GsInitCoordinate2(GsCOORDINATE2 *super, GsCOORDINATE2 *base)
 {
+    if (!base) return; /* the game passes NULL sometimes; on the PlayStation that wrote low RAM harmlessly */
     matIdent(&base->coord);
     matIdent(&base->workm);
     /* param is the caller's (InitTodObjTable sets it before and after) */
@@ -101,6 +102,7 @@ void GsGetLw(GsCOORDINATE2 *coord, MATRIX *m)
     MATRIX lw;
     GsCOORDINATE2 *c;
     int depth = 0;
+    if (!coord) { matIdent(m); return; }
     coordMatrix(coord);
     lw = coord->coord;
     for (c = coord->super; c && depth < 32; c = c->super, depth++) {
