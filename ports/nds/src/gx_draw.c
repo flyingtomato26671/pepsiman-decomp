@@ -192,6 +192,10 @@ static int texEvictOldest(void)
     for (i = 0; i < NPG; i++)
         if (s_pg[i].state == 1 && s_pg[i].last + 1 < s_frameNo && (best < 0 || s_pg[i].last < s_pg[best].last))
             best = i;
+    if (best < 0) /* everything was drawn in the last two frames: take the oldest not drawn in this one */
+        for (i = 0; i < NPG; i++)
+            if (s_pg[i].state == 1 && s_pg[i].last != s_frameNo && (best < 0 || s_pg[i].last < s_pg[best].last))
+                best = i;
     if (best < 0) return 0;
     texEvict(best);
     return 1;

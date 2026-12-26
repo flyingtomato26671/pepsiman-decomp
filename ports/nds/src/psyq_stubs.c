@@ -18,20 +18,35 @@
 s32 ClipF; /* a word of libgte's clipf object, used as a variable */
 
 /* ---- frame and time ---------------------------------------------------- */
+/* Real vertical blanks, counted from the profile timer (dsPortVBlankCount only counts the waits,
+ * so a long frame looked like it had taken no time at all). 33513982 Hz / 59.8261 Hz per blank. */
+static unsigned realVbl(void)
+{
+    static unsigned lastT;
+    static unsigned long long acc;
+    unsigned now = dsProfNow();
+    acc += (unsigned)(now - lastT);
+    lastT = now;
+    return (unsigned)(acc / 560190ull);
+}
+
 /* PlayStation semantics: 0 waits for the next vertical blank, n > 1 waits until n blanks have passed
  * since the previous call (a frame that already took longer does not wait again), 1 and < 0 only count. */
 int VSync(int mode)
 {
     static unsigned last;
-    unsigned now = dsPortVBlankCount();
+    unsigned now = realVbl();
     if (mode == 0) {
         dsPortWaitVBlank(1);
-        last = dsPortVBlankCount();
+        last = realVbl();
     } else if (mode > 1) {
-        if (now - last < (unsigned)mode) dsPortWaitVBlank((int)(mode - (now - last)));
-        last = dsPortVBlankCount();
+        while (now - last < (unsigned)mode) {
+            dsPortWaitVBlank(1);
+            now = realVbl();
+        }
+        last = now;
     }
-    return (int)dsPortVBlankCount();
+    return (int)now;
 }
 int DrawSync(int mode) { return 0; }
 void SetDispMask(int mask) {}
