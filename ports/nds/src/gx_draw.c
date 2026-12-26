@@ -12,7 +12,7 @@
 volatile unsigned g_dsStage, g_dsStageArg[4]; /* last place reached, shown by the vblank handler */
 #define STAGE(n) (g_dsStage = (n))
 /* printed from the game's thread only (never from an interrupt: newlib needs a thread) */
-#define DBG(...) (printf("\x1b[12;0H"), printf(__VA_ARGS__))
+#define DBG(...) (printf("\x1b[18;0H"), printf(__VA_ARGS__))
 #define RAM_BASE 0x02000000u
 #define END_TAG 0xFFFFFFu
 
@@ -95,7 +95,7 @@ void dsGxLoadImage(int x, int y, int w, int h, const uint16_t *src)
     if (w <= 0 || w > 1024 || h <= 0 || h > 512 || x < 0 || y < 0 || x + w > 1024 || y + h > 512) {
         /* not an image: the game was handed something that is not a TIM (shown once) */
         if (!s_badImg++)
-            printf("\x1b[16;0Hbad img %d %d %d %d\nsrc %p ra %p\n%04x %04x %04x %04x %04x %04x\n", x, y, w, h, (const void *)src,
+            printf("\x1b[20;0Hbad img %d %d %d %d\nsrc %p ra %p\n%04x %04x %04x %04x %04x %04x\n", x, y, w, h, (const void *)src,
                 __builtin_return_address(0), src[0], src[1], src[2], src[3], src[4], src[5]);
         STAGE(3);
         return;

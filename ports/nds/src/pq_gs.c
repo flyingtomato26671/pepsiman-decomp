@@ -13,7 +13,8 @@ extern PrimFunc gTmdSortFuncs[8][8];
 static MATRIX s_ws;          /* world -> screen (the view) */
 static MATRIX s_lightDir;    /* rows: unit direction of each flat light (world) */
 static MATRIX s_lightCol;    /* columns: colour of each flat light */
-unsigned g_gsNullSort[8][8]; /* handlers a primitive group wanted that the table does not have */
+unsigned g_gsNullSort[8][8];
+int g_gsDbg[40];    /* debug: the last object sorted (shown on the bottom screen) */ /* handlers a primitive group wanted that the table does not have */
 
 /* ---- integer matrices: R is s16 4.12, t is s32 ------------------------------------------- */
 static void matMul(const MATRIX *a, const MATRIX *b, MATRIX *o)
@@ -255,6 +256,28 @@ void GsSortObject4(GsDOBJ2 *objp, GsOT *otp, int shift, u_long *scratch)
         return;
     vtx = (SVECTOR *)o[0];
     nrm = (SVECTOR *)o[2];
+    {
+        /* first vertices through the GTE as it is set now */
+        int k;
+        MATRIX rm;
+        unsigned sxy[2], sz[2];
+        long fl;
+        gte_ReadRotMatrix(&rm);
+        for (k = 0; k < 3; k++) g_gsDbg[k] = rm.t[k];
+        g_gsDbg[3] = rm.m[0][0]; g_gsDbg[4] = rm.m[1][1]; g_gsDbg[5] = rm.m[2][2];
+        g_gsDbg[6] = rm.m[0][1]; g_gsDbg[7] = rm.m[2][0];
+        for (k = 0; k < 2; k++) {
+            gte_ldv0(&vtx[k]);
+            gte_rtps();
+            gte_stsxy(&sxy[k]);
+            gte_stsz(&sz[k]);
+            g_gsDbg[8 + k * 6] = vtx[k].vx; g_gsDbg[9 + k * 6] = vtx[k].vy; g_gsDbg[10 + k * 6] = vtx[k].vz;
+            g_gsDbg[11 + k * 6] = (short)(sxy[k] & 0xFFFF); g_gsDbg[12 + k * 6] = (short)(sxy[k] >> 16);
+            g_gsDbg[13 + k * 6] = sz[k];
+        }
+        g_gsDbg[20] = (int)o[1]; g_gsDbg[21] = (int)o[5]; g_gsDbg[22] = s_ws.t[0]; g_gsDbg[23] = s_ws.t[1]; g_gsDbg[24] = s_ws.t[2];
+        (void)fl;
+    }
     prim = (unsigned char *)o[4];
     left = (long)o[5];
     while (left > 0) {

@@ -14,6 +14,7 @@ static unsigned char s_timInfo[64] __attribute__((aligned(4)));
 
 extern volatile unsigned g_dsStage;
 extern unsigned g_gsNullSort[8][8];
+extern int g_gsDbg[40];
 static unsigned s_vbl;
 static uint8_t *s_pad; /* the game's pad buffer: two ports of 0x22 bytes (PadInitDirect) */
 
@@ -71,6 +72,10 @@ void dsPortWaitVBlank(int n)
                 for (c = 0; c < 8 && shown < 4; c++)
                     if (g_gsNullSort[t][c]) { printf(" %d/%d:%u", t, c, g_gsNullSort[t][c]); shown++; }
             printf("          \n");
+            printf("T %d %d %d  R %d %d %d %d %d  \n", g_gsDbg[0], g_gsDbg[1], g_gsDbg[2], g_gsDbg[3], g_gsDbg[4], g_gsDbg[5], g_gsDbg[6], g_gsDbg[7]);
+            printf("v0 %d %d %d -> %d %d z%d  \n", g_gsDbg[8], g_gsDbg[9], g_gsDbg[10], g_gsDbg[11], g_gsDbg[12], g_gsDbg[13]);
+            printf("v1 %d %d %d -> %d %d z%d  \n", g_gsDbg[14], g_gsDbg[15], g_gsDbg[16], g_gsDbg[17], g_gsDbg[18], g_gsDbg[19]);
+            printf("nv %d np %d WS.t %d %d %d  \n", g_gsDbg[20], g_gsDbg[21], g_gsDbg[22], g_gsDbg[23], g_gsDbg[24]);
         }
         if (s_log[0])
             printf("text: %-24.24s\n", s_log);
