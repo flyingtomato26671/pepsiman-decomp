@@ -18,10 +18,19 @@
 s32 ClipF; /* a word of libgte's clipf object, used as a variable */
 
 /* ---- frame and time ---------------------------------------------------- */
+/* PlayStation semantics: 0 waits for the next vertical blank, n > 1 waits until n blanks have passed
+ * since the previous call (a frame that already took longer does not wait again), 1 and < 0 only count. */
 int VSync(int mode)
 {
-    if (mode >= 0) /* >0: wait that many vblanks, 0: wait one, <0 / 1: count */
-        dsPortWaitVBlank(mode > 1 ? mode : 1);
+    static unsigned last;
+    unsigned now = dsPortVBlankCount();
+    if (mode == 0) {
+        dsPortWaitVBlank(1);
+        last = dsPortVBlankCount();
+    } else if (mode > 1) {
+        if (now - last < (unsigned)mode) dsPortWaitVBlank((int)(mode - (now - last)));
+        last = dsPortVBlankCount();
+    }
     return (int)dsPortVBlankCount();
 }
 int DrawSync(int mode) { return 0; }

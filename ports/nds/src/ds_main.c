@@ -71,7 +71,9 @@ static char s_log[96];
 void dsPortWaitVBlank(int n)
 {
     while (n-- > 0) {
+        unsigned w0 = dsProfNow();
         swiWaitForVBlank();
+        g_prof[3] += dsProfNow() - w0;
         s_vbl++;
         dsPadPoll();
     }

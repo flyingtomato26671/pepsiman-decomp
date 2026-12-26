@@ -112,66 +112,93 @@ void dsGxLoadImage(int x, int y, int w, int h, const uint16_t *src)
     STAGE(2);
 }
 
-/* Texture memory is managed here, not by libnds: 16 slots of 32 KB in banks A-D (a 4-bit page takes
- * one, an 8-bit page two), palettes in bank E (128 of 16 colours, 120 of 256). Pages are converted
- * when first drawn (at most CONV_PER_FRAME per frame), freed least-recently-used when room is needed. */
-#define TEXCACHE 64
+/* Texture memory is managed here, not by libnds. Pages and palettes are cached apart: a page (16 slots
+ * of 32 KB in banks A-D, a 4-bit page takes one, an 8-bit page two) is shared by every CLUT that needs
+ * no texel remap; a palette (bank E: 128 of 16 colours, 120 of 256) is small. Only a CLUT that holds
+ * black (0x0000, transparent on the PlayStation) anywhere but index 0 needs its own remapped copy of
+ * the page. Pages are converted when first drawn (CONV_PER_FRAME per frame), freed least recently used. */
+#define NPG 48
+#define NPL 160
 #define NSLOT 16
 #define NPAL4 128
 #define NPAL8 120
-#define CONV_PER_FRAME 3
-typedef struct { uint16_t tp, clut; uint8_t state, depth; int8_t slot; int16_t pal; unsigned last; } TexEnt; /* state 0 free, 1 resident, 2 did not fit this frame */
-static TexEnt s_tc[TEXCACHE];
-static uint8_t s_slotOwn[NSLOT];   /* entry + 1 */
+#define CONV_PER_FRAME 4
+#define VAR_SHARED 0xFFFFu
+typedef struct { uint16_t tp, var; uint8_t state, depth; int8_t slot; unsigned last; } PgEnt; /* state 0 free, 1 resident, 2 did not fit this frame */
+typedef struct { uint16_t clut; uint8_t state, depth, ident; int16_t idx; unsigned last; } PlEnt;
+static PgEnt s_pg[NPG];
+static PlEnt s_pl[NPL];
+static uint32_t s_pgWord[NPG], s_plWord[NPL];
+static uint8_t s_slotOwn[NSLOT];
 static uint8_t s_pal4Own[NPAL4], s_pal8Own[NPAL8];
-static uint32_t s_tcWord[TEXCACHE], s_tcPal[TEXCACHE]; /* GFX_TEX_FORMAT / GFX_PAL_FORMAT words */
-static int s_curTex = -1;
+static int s_curPg = -1, s_curPl = -1, s_curTex = -1; /* s_curTex: -2 = texturing off */
 static unsigned s_frameNo, s_budget;
-unsigned g_texSt[8]; /* hits, converted, no room, over budget, refused, evicted, invalidated, - */
+unsigned g_texSt[10]; /* hit, pages converted, no room, over budget, no CLUT, evicted, invalidated, depth>1, page x<320, palettes made */
 static uint16_t s_pageBuf[256 * 256 / 2];
-static uint16_t s_pal[256];
 
 static void texEvict(int i)
 {
-    TexEnt *e = &s_tc[i];
+    PgEnt *e = &s_pg[i];
     if (e->state == 1) {
         int k, ns = e->depth ? 2 : 1;
         for (k = 0; k < ns; k++) s_slotOwn[e->slot + k] = 0;
-        if (e->depth) s_pal8Own[e->pal] = 0; else s_pal4Own[e->pal] = 0;
         g_texSt[5]++;
     }
     e->state = 0; e->tp = 0xFFFF;
-    if (s_curTex == i) s_curTex = -1;
+    if (s_curPg == i) s_curPg = -1;
+}
+
+static void palEvict(int i)
+{
+    PlEnt *p = &s_pl[i];
+    int k;
+    if (p->state != 1) return;
+    if (p->depth) s_pal8Own[p->idx] = 0; else s_pal4Own[p->idx] = 0;
+    p->state = 0;
+    if (s_curPl == i) s_curPl = -1;
+    for (k = 0; k < NPG; k++) /* pages remapped for this CLUT go with it */
+        if (s_pg[k].state == 1 && s_pg[k].var == p->clut) texEvict(k);
 }
 
 /* the game wrote x,y,w,h of its VRAM: pages and CLUTs overlapping it must be converted again */
 static void texInvalidate(int x, int y, int w, int h)
 {
     int i;
-    for (i = 0; i < TEXCACHE; i++) {
-        unsigned key, clut, depth;
-        int px, py, pw, cx, cn;
-        if (s_tc[i].state != 1) continue;
-        key = s_tc[i].tp; clut = s_tc[i].clut; depth = (key >> 7) & 3;
+    for (i = 0; i < NPG; i++) {
+        unsigned key, depth;
+        int px, py, pw;
+        if (s_pg[i].state != 1) continue;
+        key = s_pg[i].tp; depth = (key >> 7) & 3;
         px = (key & 15) * 64; py = (key & 16) ? 256 : 0; pw = depth ? 128 : 64;
-        cx = (clut & 63) * 16; cn = depth ? 256 : 16;
-        if ((px < x + w && x < px + pw && py < y + h && y < py + 256) ||
-            (cx < x + w && x < cx + cn && (int)(clut >> 6) >= y && (int)(clut >> 6) < y + h)) {
-            texEvict(i);
-            g_texSt[6]++;
-        }
+        if (px < x + w && x < px + pw && py < y + h && y < py + 256) { texEvict(i); g_texSt[6]++; }
+    }
+    for (i = 0; i < NPL; i++) {
+        int cx, cn, cy;
+        if (s_pl[i].state != 1) continue;
+        cx = (s_pl[i].clut & 63) * 16; cy = s_pl[i].clut >> 6; cn = s_pl[i].depth ? 256 : 16;
+        if (cx < x + w && x < cx + cn && cy >= y && cy < y + h) { palEvict(i); g_texSt[6]++; }
     }
 }
 
-/* frees the least recently used resident page that the last two frames did not draw; 0 when none */
 static int texEvictOldest(void)
 {
     int i, best = -1;
-    for (i = 0; i < TEXCACHE; i++)
-        if (s_tc[i].state == 1 && s_tc[i].last + 1 < s_frameNo && (best < 0 || s_tc[i].last < s_tc[best].last))
+    for (i = 0; i < NPG; i++)
+        if (s_pg[i].state == 1 && s_pg[i].last + 1 < s_frameNo && (best < 0 || s_pg[i].last < s_pg[best].last))
             best = i;
     if (best < 0) return 0;
     texEvict(best);
+    return 1;
+}
+
+static int palEvictOldest(void)
+{
+    int i, best = -1;
+    for (i = 0; i < NPL; i++)
+        if (s_pl[i].state == 1 && s_pl[i].last + 1 < s_frameNo && (best < 0 || s_pl[i].last < s_pl[best].last))
+            best = i;
+    if (best < 0) return 0;
+    palEvict(best);
     return 1;
 }
 
@@ -185,13 +212,15 @@ static int findRun(int ns)
     return -1;
 }
 
-static void vramBanks(int tex)
+static void vramBanks(int tex, int pal)
 {
-    vramSetBankA(tex ? VRAM_A_TEXTURE : VRAM_A_LCD);
-    vramSetBankB(tex ? VRAM_B_TEXTURE : VRAM_B_LCD);
-    vramSetBankC(tex ? VRAM_C_TEXTURE : VRAM_C_LCD);
-    vramSetBankD(tex ? VRAM_D_TEXTURE : VRAM_D_LCD);
-    vramSetBankE(tex ? VRAM_E_TEX_PALETTE : VRAM_E_LCD);
+    if (tex) {
+        vramSetBankA(tex > 0 ? VRAM_A_TEXTURE : VRAM_A_LCD);
+        vramSetBankB(tex > 0 ? VRAM_B_TEXTURE : VRAM_B_LCD);
+        vramSetBankC(tex > 0 ? VRAM_C_TEXTURE : VRAM_C_LCD);
+        vramSetBankD(tex > 0 ? VRAM_D_TEXTURE : VRAM_D_LCD);
+    }
+    if (pal) vramSetBankE(pal > 0 ? VRAM_E_TEX_PALETTE : VRAM_E_LCD);
 }
 
 static int s_texMiss; /* set when the call had to convert a page */
@@ -204,87 +233,137 @@ static int bindTex(unsigned tpage, unsigned clut)
     return r;
 }
 
-static void texUse(int i)
+static void texUse(int pg, int pl)
 {
-    if (s_curTex != i) {
-        GFX_TEX_FORMAT = s_tcWord[i];
-        GFX_PAL_FORMAT = s_tcPal[i];
-        s_curTex = i;
+    if (s_curTex == -2 || s_curPg != pg) { GFX_TEX_FORMAT = s_pgWord[pg]; s_curPg = pg; }
+    if (s_curTex == -2 || s_curPl != pl) { GFX_PAL_FORMAT = s_plWord[pl]; s_curPl = pl; }
+    s_curTex = 0;
+}
+
+/* pc: the CLUT as the DS needs it (black moved to index 0), map: texel index remap; returns 1 when no remap is needed */
+static int buildPal(const uint16_t *cp, int n, uint16_t *pc, uint8_t *map)
+{
+    int k, zero = -1, ident = 1;
+    for (k = 0; k < n; k++) { pc[k] = cp[k] & 0x7FFF; map[k] = k; }
+    for (k = 0; k < n; k++)
+        if (pc[k] == 0) { zero = k; break; }
+    if (zero > 0) {
+        uint16_t t0 = pc[0];
+        pc[0] = 0; pc[zero] = t0;
+        map[0] = zero; map[zero] = 0;
+        for (k = 1; k < n; k++)
+            if (k != zero && pc[k] == 0) map[k] = 0;
+        ident = 0;
+    } else if (zero == 0) {
+        for (k = 1; k < n; k++)
+            if (pc[k] == 0) { map[k] = 0; ident = 0; }
     }
+    return ident;
 }
 
 /* returns 1 and binds when the page can be drawn textured */
 static int bindTexImpl(unsigned tpage, unsigned clut)
 {
     unsigned depth = (tpage >> 7) & 3, key = tpage & 0x19F;
-    int i, ent = -1, slot = -1, pal = -1, n, px, py, r, ident = 1, ns;
+    int i, pl = -1, pg = -1, n, px, py, ns, var;
     const uint16_t *cp;
-    if (depth > 1) { g_texSt[4]++; return 0; }
-    for (i = 0; i < TEXCACHE; i++)
-        if (s_tc[i].state && s_tc[i].tp == key && s_tc[i].clut == clut) {
-            if (s_tc[i].state == 2) {
-                if (s_tc[i].last == s_frameNo) return 0; /* did not fit this frame: flat colour */
-                texEvict(i);                             /* try again */
-                break;
-            }
-            s_tc[i].last = s_frameNo;
-            g_texSt[0]++;
-            texUse(i);
-            return 1;
-        }
+    static unsigned lastKey = ~0u, lastClut; /* the previous query, when it bound */
+    static int lastPg, lastPl;
+    uint16_t pc[256];
+    uint8_t map[256];
+    if (depth > 1) { g_texSt[7]++; return 0; }
+    if (key == lastKey && clut == lastClut && s_pg[lastPg].state == 1 && s_pl[lastPl].state == 1 &&
+        s_pg[lastPg].tp == key && s_pl[lastPl].clut == clut &&
+        s_pg[lastPg].var == (s_pl[lastPl].ident ? VAR_SHARED : clut)) {
+        s_pg[lastPg].last = s_pl[lastPl].last = s_frameNo;
+        g_texSt[0]++;
+        texUse(lastPg, lastPl);
+        return 1;
+    }
     px = (key & 15) * 64;
     py = (key & 16) ? 256 : 0;
     n = depth ? 256 : 16;
     ns = depth ? 2 : 1;
-    cp = px < SH_X0 ? 0 : shAt((clut & 63) * 16, clut >> 6);
-    if (!cp || (clut & 63) * 16 + n > 1024) { g_texSt[4]++; return 0; }
+    if (px < SH_X0) { g_texSt[8]++; return 0; }
+
+    /* the palette */
+    for (i = 0; i < NPL; i++)
+        if (s_pl[i].state == 1 && s_pl[i].clut == clut && s_pl[i].depth == depth) { pl = i; break; }
+    if (pl < 0) {
+        int idx = -1;
+        unsigned poff, w;
+        uint16_t *dst;
+        cp = shAt((clut & 63) * 16, clut >> 6);
+        if (!cp || (clut & 63) * 16 + n > 1024) { g_texSt[4]++; return 0; }
+        for (;;) {
+            const uint8_t *own = depth ? s_pal8Own : s_pal4Own;
+            int cnt = depth ? NPAL8 : NPAL4;
+            if (pl < 0) for (i = 0; i < NPL; i++) if (!s_pl[i].state) { pl = i; break; }
+            if (idx < 0) for (i = 0; i < cnt; i++) if (!own[i]) { idx = i; break; }
+            if (pl >= 0 && idx >= 0) break;
+            if (!palEvictOldest()) return 0;
+        }
+        s_pl[pl].ident = (uint8_t)buildPal(cp, n, pc, map);
+        poff = depth ? 4096u + idx * 512u : idx * 32u;
+        vramBanks(0, -1);
+        dst = (uint16_t *)((uint8_t *)VRAM_E + poff);
+        for (w = 0; w < (unsigned)n; w++) dst[w] = pc[w];
+        vramBanks(0, 1);
+        if (depth) s_pal8Own[idx] = 1; else s_pal4Own[idx] = 1;
+        s_pl[pl].clut = clut; s_pl[pl].depth = depth; s_pl[pl].idx = idx; s_pl[pl].state = 1;
+        s_plWord[pl] = poff >> 4;
+        g_texSt[9]++;
+    }
+    s_pl[pl].last = s_frameNo;
+    var = s_pl[pl].ident ? VAR_SHARED : (int)clut;
+
+    /* the page */
+    for (i = 0; i < NPG; i++)
+        if (s_pg[i].state && s_pg[i].tp == key && s_pg[i].var == var) {
+            if (s_pg[i].state == 2) {
+                if (s_pg[i].last == s_frameNo) return 0; /* did not fit this frame: flat colour */
+                texEvict(i);                             /* try again */
+                break;
+            }
+            pg = i;
+            break;
+        }
+    if (pg >= 0 && s_pg[pg].state == 1) {
+        s_pg[pg].last = s_frameNo;
+        g_texSt[0]++;
+        lastKey = key; lastClut = clut; lastPg = pg; lastPl = pl;
+        texUse(pg, pl);
+        return 1;
+    }
     if (!s_budget) { g_texSt[3]++; return 0; } /* conversions are spread over frames */
     s_budget--;
     s_texMiss = 1;
-    for (;;) { /* an entry, slots and a palette: free the oldest pages until all three fit */
-        if (ent < 0)
-            for (i = 0; i < TEXCACHE; i++) if (!s_tc[i].state || (s_tc[i].state == 2 && s_tc[i].last != s_frameNo)) { ent = i; break; }
-        if (slot < 0) slot = findRun(ns);
-        if (pal < 0) {
-            const uint8_t *own = depth ? s_pal8Own : s_pal4Own;
-            int cnt = depth ? NPAL8 : NPAL4;
-            for (i = 0; i < cnt; i++) if (!own[i]) { pal = i; break; }
-        }
-        if (ent >= 0 && slot >= 0 && pal >= 0) break;
-        if (!texEvictOldest()) {
-            /* full of pages this frame draws: flat until a later frame */
-            if (ent < 0) return 0;
-            s_tc[ent].tp = key; s_tc[ent].clut = clut; s_tc[ent].state = 2; s_tc[ent].last = s_frameNo;
-            g_texSt[2]++;
-            return 0;
-        }
-    }
-    /* PlayStation: a texel of colour 0x0000 is transparent wherever it sits in the CLUT; the DS
-     * only knows index 0. Move a black entry to index 0 and point every black texel at it. */
     {
-        uint8_t map[256];
-        uint16_t pc[256];
-        int k, zero = -1;
-        for (k = 0; k < n; k++) { pc[k] = cp[k] & 0x7FFF; map[k] = k; }
-        for (k = 0; k < n; k++)
-            if (pc[k] == 0) { zero = k; break; }
-        if (zero > 0) {
-            uint16_t t0 = pc[0];
-            pc[0] = 0; pc[zero] = t0;
-            map[0] = zero; map[zero] = 0;
-            for (k = 1; k < n; k++)
-                if (k != zero && pc[k] == 0) map[k] = 0;
-            ident = 0;
-        } else if (zero == 0) {
-            for (k = 1; k < n; k++)
-                if (pc[k] == 0) { map[k] = 0; ident = 0; }
+        int ent = -1, slot = -1, r;
+        for (;;) { /* an entry and slots: free the oldest pages until both fit */
+            if (ent < 0)
+                for (i = 0; i < NPG; i++) if (!s_pg[i].state || (s_pg[i].state == 2 && s_pg[i].last != s_frameNo)) { ent = i; break; }
+            if (slot < 0) slot = findRun(ns);
+            if (ent >= 0 && slot >= 0) break;
+            if (!texEvictOldest()) {
+                /* full of pages this frame draws: flat until a later frame */
+                if (ent < 0) return 0;
+                s_pg[ent].tp = key; s_pg[ent].var = var; s_pg[ent].state = 2; s_pg[ent].last = s_frameNo;
+                g_texSt[2]++;
+                return 0;
+            }
         }
         {
             unsigned bytes = depth ? 256 : 128;
             uint8_t tab[256]; /* 4-bit: a byte holds two texels */
             uint8_t *pb = (uint8_t *)s_pageBuf;
-            if (!ident && !depth)
-                for (k = 0; k < 256; k++) tab[k] = map[k & 15] | map[k >> 4] << 4;
+            int k, ident = (var == VAR_SHARED);
+            if (!ident) {
+                cp = shAt((clut & 63) * 16, clut >> 6);
+                buildPal(cp, n, pc, map);
+                if (!depth)
+                    for (k = 0; k < 256; k++) tab[k] = map[k & 15] | map[k >> 4] << 4;
+            }
             for (r = 0; r < 256; r++) {
                 const uint16_t *row = shAt(px, py + r);
                 uint8_t *d = pb + r * bytes;
@@ -297,30 +376,26 @@ static int bindTexImpl(unsigned tpage, unsigned clut)
                 }
             }
         }
-        memcpy(s_pal, pc, n * 2);
+        {
+            /* VRAM takes 16-bit writes only, and only while the banks are mapped as plain memory */
+            uint32_t off = (uint32_t)slot * 32768;
+            uint16_t *dst;
+            unsigned words = depth ? 256 * 256 / 2 : 256 * 256 / 4, w;
+            vramBanks(-1, 0);
+            dst = (uint16_t *)((uint8_t *)VRAM_A + off);
+            for (w = 0; w < words; w++) dst[w] = s_pageBuf[w];
+            vramBanks(1, 0);
+            /* GFX_TEX_FORMAT: offset >> 3, 256 x 256, 16 / 256 colours, colour 0 transparent, texcoord mode */
+            s_pgWord[ent] = (off >> 3) | (5u << 20) | (5u << 23) | ((depth ? 4u : 3u) << 26) | (1u << 29) | (1u << 30);
+        }
+        for (i = 0; i < ns; i++) s_slotOwn[slot + i] = (uint8_t)(ent + 1);
+        s_pg[ent].tp = key; s_pg[ent].var = var; s_pg[ent].state = 1; s_pg[ent].depth = depth;
+        s_pg[ent].slot = slot; s_pg[ent].last = s_frameNo;
+        g_texSt[1]++;
+        lastKey = key; lastClut = clut; lastPg = ent; lastPl = pl;
+        texUse(ent, pl);
+        return 1;
     }
-    {
-        /* VRAM takes 16-bit writes only, and only while the banks are mapped as plain memory */
-        uint32_t off = (uint32_t)slot * 32768, poff = depth ? 4096u + pal * 512u : pal * 32u;
-        uint16_t *dst;
-        unsigned words = depth ? 256 * 256 / 2 : 256 * 256 / 4, w;
-        vramBanks(0);
-        dst = (uint16_t *)((uint8_t *)VRAM_A + off);
-        for (w = 0; w < words; w++) dst[w] = s_pageBuf[w];
-        dst = (uint16_t *)((uint8_t *)VRAM_E + poff);
-        for (w = 0; w < (unsigned)n; w++) dst[w] = s_pal[w];
-        vramBanks(1);
-        /* GFX_TEX_FORMAT: offset >> 3, 256 x 256, 16 / 256 colours, colour 0 transparent, texcoord mode */
-        s_tcWord[ent] = (off >> 3) | (5u << 20) | (5u << 23) | ((depth ? 4u : 3u) << 26) | (1u << 29) | (1u << 30);
-        s_tcPal[ent] = poff >> 4;
-    }
-    for (i = 0; i < ns; i++) s_slotOwn[slot + i] = ent + 1;
-    if (depth) s_pal8Own[pal] = 1; else s_pal4Own[pal] = 1;
-    s_tc[ent].tp = key; s_tc[ent].clut = clut; s_tc[ent].state = 1; s_tc[ent].depth = depth;
-    s_tc[ent].slot = slot; s_tc[ent].pal = pal; s_tc[ent].last = s_frameNo;
-    g_texSt[1]++;
-    texUse(ent);
-    return 1;
 }
 
 static void texOff(void)
@@ -429,18 +504,18 @@ void dsGxDrawOtImpl(const uint32_t *org, unsigned n);
 void dsGxDrawOt(const uint32_t *org, unsigned n)
 {
     unsigned t0 = dsProfNow();
-    static unsigned lastP[3], lastT, frames;
+    static unsigned lastP[4], lastT, frames;
     dsGxDrawOtImpl(org, n);
     g_prof[1] += dsProfNow() - t0;
     frames++;
     if (dsProfNow() - lastT > 33513000u) { /* about once a second, from the game's thread */
         unsigned i;
-        printf("\x1b[16;0Hfr %u  sort %u draw %u tex %u ms   \n", frames, (g_prof[0] - lastP[0]) / 33513, (g_prof[1] - lastP[1]) / 33513, (g_prof[2] - lastP[2]) / 33513);
+        printf("\x1b[16;0Hfr %u  sort %u draw %u tex %u wait %u ms   \n", frames, (g_prof[0] - lastP[0]) / 33513, (g_prof[1] - lastP[1]) / 33513, (g_prof[2] - lastP[2]) / 33513, (g_prof[3] - lastP[3]) / 33513);
         printf("nat g%u p%u | lit g%u p%u | unlit g%u p%u    \n", g_gsCnt[0], g_gsCnt[1], g_gsCnt[2], g_gsCnt[3], g_gsCnt[4], g_gsCnt[5]);
-        printf("\x1b[15;0Htex hit %u conv %u full %u budget %u refused %u evict %u inval %u   \n", g_texSt[0], g_texSt[1], g_texSt[2], g_texSt[3], g_texSt[4], g_texSt[5], g_texSt[6]);
-        for (i = 0; i < 8; i++) g_texSt[i] = 0;
+        printf("\x1b[15;0Htex hit %u pg %u pal %u full %u budget %u nopal %u ev %u inv %u d>1 %u x<320 %u   \n", g_texSt[0], g_texSt[1], g_texSt[9], g_texSt[2], g_texSt[3], g_texSt[4], g_texSt[5], g_texSt[6], g_texSt[7], g_texSt[8]);
+        for (i = 0; i < 10; i++) g_texSt[i] = 0;
         for (i = 0; i < 6; i++) g_gsCnt[i] = 0;
-        frames = 0; lastT = dsProfNow(); lastP[0] = g_prof[0]; lastP[1] = g_prof[1]; lastP[2] = g_prof[2];
+        frames = 0; lastT = dsProfNow(); lastP[0] = g_prof[0]; lastP[1] = g_prof[1]; lastP[2] = g_prof[2]; lastP[3] = g_prof[3];
     }
 }
 
@@ -715,7 +790,7 @@ void dsGxDrawOtImpl(const uint32_t *org, unsigned n)
     STAGE(11);
     s_frameNo++;
     s_budget = CONV_PER_FRAME;
-    s_curTex = -1;
+    s_curTex = -2; s_curPg = s_curPl = -1;
     s_tp = 0;
     n2d = count2d(org, n);
     s_natCap = n2d >= 2040 ? 0 : 2040 - n2d;
@@ -726,7 +801,7 @@ void dsGxDrawOtImpl(const uint32_t *org, unsigned n)
         STAGE(14);
         natDraw(s_ofx, s_ofy);
         ortho2d();
-        s_curTex = -1;
+        s_curTex = -2; s_curPg = s_curPl = -1;
         s_z = 4095; /* overlay: in front of the world */
         walk(mk, 0);
     }
