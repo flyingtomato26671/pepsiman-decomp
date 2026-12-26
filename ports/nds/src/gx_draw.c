@@ -38,7 +38,6 @@ void dsGxInit(void)
     vramSetBankD(VRAM_D_TEXTURE);
     vramSetBankE(VRAM_E_TEX_PALETTE);
     glInit();
-    glResetTextures(); /* the texture allocator starts empty (it did on the first failed upload before) */
     glEnable(GL_BLEND);
     glEnable(GL_TEXTURE_2D);
     glClearDepth(GL_MAX_DEPTH);
@@ -113,20 +112,35 @@ void dsGxLoadImage(int x, int y, int w, int h, const uint16_t *src)
     STAGE(2);
 }
 
-#define TEXCACHE 96
-#define CONV_PER_FRAME 3 /* page conversions per frame: the rest waits, drawn flat meanwhile */
-typedef struct { uint16_t tp, clut; int tex, pal; unsigned last; } TexEnt;
+/* Texture memory is managed here, not by libnds: 16 slots of 32 KB in banks A-D (a 4-bit page takes
+ * one, an 8-bit page two), palettes in bank E (128 of 16 colours, 120 of 256). Pages are converted
+ * when first drawn (at most CONV_PER_FRAME per frame), freed least-recently-used when room is needed. */
+#define TEXCACHE 64
+#define NSLOT 16
+#define NPAL4 128
+#define NPAL8 120
+#define CONV_PER_FRAME 3
+typedef struct { uint16_t tp, clut; uint8_t state, depth; int8_t slot; int16_t pal; unsigned last; } TexEnt; /* state 0 free, 1 resident, 2 did not fit this frame */
 static TexEnt s_tc[TEXCACHE];
+static uint8_t s_slotOwn[NSLOT];   /* entry + 1 */
+static uint8_t s_pal4Own[NPAL4], s_pal8Own[NPAL8];
+static uint32_t s_tcWord[TEXCACHE], s_tcPal[TEXCACHE]; /* GFX_TEX_FORMAT / GFX_PAL_FORMAT words */
 static int s_curTex = -1;
 static unsigned s_frameNo, s_budget;
-static uint8_t s_pageBuf[256 * 256];
+unsigned g_texSt[8]; /* hits, converted, no room, over budget, refused, evicted, invalidated, - */
+static uint16_t s_pageBuf[256 * 256 / 2];
 static uint16_t s_pal[256];
 
 static void texEvict(int i)
 {
-    if (s_tc[i].tex > 0) glDeleteTextures(1, &s_tc[i].tex);
-    if (s_tc[i].pal > 0) glDeleteTextures(1, &s_tc[i].pal);
-    s_tc[i].tex = 0; s_tc[i].pal = 0; s_tc[i].tp = 0xFFFF;
+    TexEnt *e = &s_tc[i];
+    if (e->state == 1) {
+        int k, ns = e->depth ? 2 : 1;
+        for (k = 0; k < ns; k++) s_slotOwn[e->slot + k] = 0;
+        if (e->depth) s_pal8Own[e->pal] = 0; else s_pal4Own[e->pal] = 0;
+        g_texSt[5]++;
+    }
+    e->state = 0; e->tp = 0xFFFF;
     if (s_curTex == i) s_curTex = -1;
 }
 
@@ -137,31 +151,51 @@ static void texInvalidate(int x, int y, int w, int h)
     for (i = 0; i < TEXCACHE; i++) {
         unsigned key, clut, depth;
         int px, py, pw, cx, cn;
-        if (!s_tc[i].tex) continue;
+        if (s_tc[i].state != 1) continue;
         key = s_tc[i].tp; clut = s_tc[i].clut; depth = (key >> 7) & 3;
         px = (key & 15) * 64; py = (key & 16) ? 256 : 0; pw = depth ? 128 : 64;
         cx = (clut & 63) * 16; cn = depth ? 256 : 16;
         if ((px < x + w && x < px + pw && py < y + h && y < py + 256) ||
-            (cx < x + w && x < cx + cn && (int)(clut >> 6) >= y && (int)(clut >> 6) < y + h))
+            (cx < x + w && x < cx + cn && (int)(clut >> 6) >= y && (int)(clut >> 6) < y + h)) {
             texEvict(i);
+            g_texSt[6]++;
+        }
     }
 }
 
-/* frees the least recently used page that the last two frames did not draw; 0 when none */
+/* frees the least recently used resident page that the last two frames did not draw; 0 when none */
 static int texEvictOldest(void)
 {
     int i, best = -1;
     for (i = 0; i < TEXCACHE; i++)
-        if (s_tc[i].tex && s_tc[i].last + 1 < s_frameNo && (best < 0 || s_tc[i].last < s_tc[best].last))
+        if (s_tc[i].state == 1 && s_tc[i].last + 1 < s_frameNo && (best < 0 || s_tc[i].last < s_tc[best].last))
             best = i;
     if (best < 0) return 0;
     texEvict(best);
     return 1;
 }
 
-/* returns 1 and binds when the page can be drawn textured */
-static int bindTexImpl(unsigned tpage, unsigned clut);
+static int findRun(int ns)
+{
+    int i, k;
+    for (i = 0; i + ns <= NSLOT; i += ns) {
+        for (k = 0; k < ns && !s_slotOwn[i + k]; k++) {}
+        if (k == ns) return i;
+    }
+    return -1;
+}
+
+static void vramBanks(int tex)
+{
+    vramSetBankA(tex ? VRAM_A_TEXTURE : VRAM_A_LCD);
+    vramSetBankB(tex ? VRAM_B_TEXTURE : VRAM_B_LCD);
+    vramSetBankC(tex ? VRAM_C_TEXTURE : VRAM_C_LCD);
+    vramSetBankD(tex ? VRAM_D_TEXTURE : VRAM_D_LCD);
+    vramSetBankE(tex ? VRAM_E_TEX_PALETTE : VRAM_E_LCD);
+}
+
 static int s_texMiss; /* set when the call had to convert a page */
+static int bindTexImpl(unsigned tpage, unsigned clut);
 static int bindTex(unsigned tpage, unsigned clut)
 {
     unsigned t0 = dsProfNow();
@@ -170,40 +204,60 @@ static int bindTex(unsigned tpage, unsigned clut)
     return r;
 }
 
+static void texUse(int i)
+{
+    if (s_curTex != i) {
+        GFX_TEX_FORMAT = s_tcWord[i];
+        GFX_PAL_FORMAT = s_tcPal[i];
+        s_curTex = i;
+    }
+}
+
+/* returns 1 and binds when the page can be drawn textured */
 static int bindTexImpl(unsigned tpage, unsigned clut)
 {
     unsigned depth = (tpage >> 7) & 3, key = tpage & 0x19F;
-    int i, slot = -1, tex, pal, n, px, py, r, ident = 1;
+    int i, ent = -1, slot = -1, pal = -1, n, px, py, r, ident = 1, ns;
     const uint16_t *cp;
-    if (depth > 1) return 0;
+    if (depth > 1) { g_texSt[4]++; return 0; }
     for (i = 0; i < TEXCACHE; i++)
-        if (s_tc[i].tp == key && s_tc[i].clut == clut && (s_tc[i].tex > 0 || (s_tc[i].tex < 0 && s_tc[i].last == s_frameNo))) {
-            if (s_tc[i].tex < 0) return 0; /* did not fit this frame: flat colour */
-            s_tc[i].last = s_frameNo;
-            if (s_curTex != i) {
-                glBindTexture(0, s_tc[i].tex);
-                glAssignColorTable(0, s_tc[i].pal);
-                s_curTex = i;
+        if (s_tc[i].state && s_tc[i].tp == key && s_tc[i].clut == clut) {
+            if (s_tc[i].state == 2) {
+                if (s_tc[i].last == s_frameNo) return 0; /* did not fit this frame: flat colour */
+                texEvict(i);                             /* try again */
+                break;
             }
+            s_tc[i].last = s_frameNo;
+            g_texSt[0]++;
+            texUse(i);
             return 1;
         }
     px = (key & 15) * 64;
     py = (key & 16) ? 256 : 0;
-    if (px < SH_X0) return 0;
     n = depth ? 256 : 16;
-    cp = shAt((clut & 63) * 16, clut >> 6);
-    if (!cp || (clut & 63) * 16 + n > 1024) return 0;
-    if (!s_budget) return 0; /* conversions are spread over frames */
+    ns = depth ? 2 : 1;
+    cp = px < SH_X0 ? 0 : shAt((clut & 63) * 16, clut >> 6);
+    if (!cp || (clut & 63) * 16 + n > 1024) { g_texSt[4]++; return 0; }
+    if (!s_budget) { g_texSt[3]++; return 0; } /* conversions are spread over frames */
     s_budget--;
     s_texMiss = 1;
-    for (i = 0; i < TEXCACHE; i++)
-        if (!s_tc[i].tex) { slot = i; break; }
-    if (slot < 0) {
-        /* all slots busy: reuse the oldest one the last two frames did not draw */
-        if (!texEvictOldest()) return 0;
-        for (i = 0; i < TEXCACHE; i++)
-            if (!s_tc[i].tex) { slot = i; break; }
-        if (slot < 0) return 0;
+    for (;;) { /* an entry, slots and a palette: free the oldest pages until all three fit */
+        if (ent < 0)
+            for (i = 0; i < TEXCACHE; i++) if (!s_tc[i].state || (s_tc[i].state == 2 && s_tc[i].last != s_frameNo)) { ent = i; break; }
+        if (slot < 0) slot = findRun(ns);
+        if (pal < 0) {
+            const uint8_t *own = depth ? s_pal8Own : s_pal4Own;
+            int cnt = depth ? NPAL8 : NPAL4;
+            for (i = 0; i < cnt; i++) if (!own[i]) { pal = i; break; }
+        }
+        if (ent >= 0 && slot >= 0 && pal >= 0) break;
+        if (!texEvictOldest()) {
+            /* full of pages this frame draws: flat until a later frame */
+            if (ent < 0) return 0;
+            s_tc[ent].tp = key; s_tc[ent].clut = clut; s_tc[ent].state = 2; s_tc[ent].last = s_frameNo;
+            g_texSt[2]++;
+            return 0;
+        }
     }
     /* PlayStation: a texel of colour 0x0000 is transparent wherever it sits in the CLUT; the DS
      * only knows index 0. Move a black entry to index 0 and point every black texel at it. */
@@ -228,11 +282,12 @@ static int bindTexImpl(unsigned tpage, unsigned clut)
         {
             unsigned bytes = depth ? 256 : 128;
             uint8_t tab[256]; /* 4-bit: a byte holds two texels */
+            uint8_t *pb = (uint8_t *)s_pageBuf;
             if (!ident && !depth)
                 for (k = 0; k < 256; k++) tab[k] = map[k & 15] | map[k >> 4] << 4;
             for (r = 0; r < 256; r++) {
                 const uint16_t *row = shAt(px, py + r);
-                uint8_t *d = s_pageBuf + r * bytes;
+                uint8_t *d = pb + r * bytes;
                 unsigned q;
                 if (ident) { memcpy(d, row, bytes); continue; } /* same layout: low nibble / byte first */
                 for (q = 0; q < bytes; q += 2) {
@@ -244,32 +299,33 @@ static int bindTexImpl(unsigned tpage, unsigned clut)
         }
         memcpy(s_pal, pc, n * 2);
     }
-    for (;;) {
-        glGenTextures(1, &tex);
-        glBindTexture(0, tex);
-        if (glTexImage2D(0, 0, depth ? GL_RGB256 : GL_RGB16, TEXTURE_SIZE_256, TEXTURE_SIZE_256, 0,
-                         TEXGEN_TEXCOORD | GL_TEXTURE_COLOR0_TRANSPARENT, s_pageBuf))
-            break;
-        glDeleteTextures(1, &tex);
-        if (!texEvictOldest()) { /* memory is full of pages this frame draws: flat until a later frame */
-            s_tc[slot].tp = key; s_tc[slot].clut = clut; s_tc[slot].tex = -1; s_tc[slot].pal = 0; s_tc[slot].last = s_frameNo;
-            s_curTex = -1;
-            return 0;
-        }
+    {
+        /* VRAM takes 16-bit writes only, and only while the banks are mapped as plain memory */
+        uint32_t off = (uint32_t)slot * 32768, poff = depth ? 4096u + pal * 512u : pal * 32u;
+        uint16_t *dst;
+        unsigned words = depth ? 256 * 256 / 2 : 256 * 256 / 4, w;
+        vramBanks(0);
+        dst = (uint16_t *)((uint8_t *)VRAM_A + off);
+        for (w = 0; w < words; w++) dst[w] = s_pageBuf[w];
+        dst = (uint16_t *)((uint8_t *)VRAM_E + poff);
+        for (w = 0; w < (unsigned)n; w++) dst[w] = s_pal[w];
+        vramBanks(1);
+        /* GFX_TEX_FORMAT: offset >> 3, 256 x 256, 16 / 256 colours, colour 0 transparent, texcoord mode */
+        s_tcWord[ent] = (off >> 3) | (5u << 20) | (5u << 23) | ((depth ? 4u : 3u) << 26) | (1u << 29) | (1u << 30);
+        s_tcPal[ent] = poff >> 4;
     }
-    glGenTextures(1, &pal);
-    glBindTexture(0, pal);
-    glColorTableEXT(0, 0, n, 0, 0, s_pal);
-    glBindTexture(0, tex);
-    glAssignColorTable(0, pal);
-    s_tc[slot].tp = key; s_tc[slot].clut = clut; s_tc[slot].tex = tex; s_tc[slot].pal = pal; s_tc[slot].last = s_frameNo;
-    s_curTex = slot;
+    for (i = 0; i < ns; i++) s_slotOwn[slot + i] = ent + 1;
+    if (depth) s_pal8Own[pal] = 1; else s_pal4Own[pal] = 1;
+    s_tc[ent].tp = key; s_tc[ent].clut = clut; s_tc[ent].state = 1; s_tc[ent].depth = depth;
+    s_tc[ent].slot = slot; s_tc[ent].pal = pal; s_tc[ent].last = s_frameNo;
+    g_texSt[1]++;
+    texUse(ent);
     return 1;
 }
 
 static void texOff(void)
 {
-    if (s_curTex != -2) { glBindTexture(0, 0); s_curTex = -2; }
+    if (s_curTex != -2) { GFX_TEX_FORMAT = 0; s_curTex = -2; }
 }
 
 static inline void colourT(uint32_t w, int tex, unsigned code)
@@ -381,6 +437,8 @@ void dsGxDrawOt(const uint32_t *org, unsigned n)
         unsigned i;
         printf("\x1b[16;0Hfr %u  sort %u draw %u tex %u ms   \n", frames, (g_prof[0] - lastP[0]) / 33513, (g_prof[1] - lastP[1]) / 33513, (g_prof[2] - lastP[2]) / 33513);
         printf("nat g%u p%u | lit g%u p%u | unlit g%u p%u    \n", g_gsCnt[0], g_gsCnt[1], g_gsCnt[2], g_gsCnt[3], g_gsCnt[4], g_gsCnt[5]);
+        printf("\x1b[15;0Htex hit %u conv %u full %u budget %u refused %u evict %u inval %u   \n", g_texSt[0], g_texSt[1], g_texSt[2], g_texSt[3], g_texSt[4], g_texSt[5], g_texSt[6]);
+        for (i = 0; i < 8; i++) g_texSt[i] = 0;
         for (i = 0; i < 6; i++) g_gsCnt[i] = 0;
         frames = 0; lastT = dsProfNow(); lastP[0] = g_prof[0]; lastP[1] = g_prof[1]; lastP[2] = g_prof[2];
     }
