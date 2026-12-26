@@ -68,6 +68,8 @@ static void dsPadPoll(void)
 
 static char s_log[96];
 
+void dsPadPollNow(void) { dsPadPoll(); }
+
 void dsPortWaitVBlank(int n)
 {
     while (n-- > 0) {
@@ -77,34 +79,28 @@ void dsPortWaitVBlank(int n)
         s_vbl++;
         dsPadPoll();
     }
-    if ((s_vbl & 15) == 0) {
-        printf("\x1b[4;0Hmode %-3u sub %-3u frame %-6u   \n", (unsigned)gGameMode, (unsigned)gSubStep, gFrameCount);
-        printf("vbl %u\n", s_vbl);
-        unsigned r, sc; int l;
-        dsDiscStats(&r, &sc, &l);
-        printf("disc reads %u sectors %u last %d\n", r, sc, l);
-        printf("gx stage %u\n", g_dsStage);
-        {
-            int t, c, shown = 0;
-            printf("no handler:");
-            for (t = 0; t < 8 && shown < 4; t++)
-                for (c = 0; c < 8 && shown < 4; c++)
-                    if (g_gsNullSort[t][c]) { printf(" %d/%d:%u", t, c, g_gsNullSort[t][c]); shown++; }
-            printf("          \n");
-            printf("T %d %d %d  R %d %d %d %d %d  \n", g_gsDbg[0], g_gsDbg[1], g_gsDbg[2], g_gsDbg[3], g_gsDbg[4], g_gsDbg[5], g_gsDbg[6], g_gsDbg[7]);
-            printf("v0 %d %d %d -> %d %d z%d  \n", g_gsDbg[8], g_gsDbg[9], g_gsDbg[10], g_gsDbg[11], g_gsDbg[12], g_gsDbg[13]);
-            printf("v1 %d %d %d -> %d %d z%d  \n", g_gsDbg[14], g_gsDbg[15], g_gsDbg[16], g_gsDbg[17], g_gsDbg[18], g_gsDbg[19]);
-            {
-                static unsigned lastF, lastP[4];
-                printf("ms: sort %u draw %u tex %u  fr %u    \n", (g_prof[0] - lastP[0]) / 33513, (g_prof[1] - lastP[1]) / 33513,
-                       (g_prof[2] - lastP[2]) / 33513, (unsigned)gFrameCount - lastF);
-                lastF = gFrameCount; lastP[0] = g_prof[0]; lastP[1] = g_prof[1]; lastP[2] = g_prof[2];
-            }
-            printf("nat %d cull %d: grp %u poly %u 2d %u refused %u   \n", g_dsNatOn, g_dsNatCull, g_dsNatStat[0], g_dsNatStat[1], g_dsNatStat[2], g_dsNatStat[3]);
-        }
-        if (s_log[0])
-            printf("text: %-24.24s\n", s_log);
+}
+
+/* the header rows of the bottom screen, from the game's thread, about once a second (lines of at most 31 characters) */
+void dsPortStatus(void)
+{
+    unsigned r, sc; int l;
+    printf("\x1b[3;0H%-31.31s", "Pepsiman DS");
+    printf("\x1b[4;0Hmode %-3u sub %-3u fr %-8u ", (unsigned)gGameMode, (unsigned)gSubStep, gFrameCount);
+    dsDiscStats(&r, &sc, &l);
+    printf("\x1b[5;0Hdisc %u rd %u sec lba %-7d ", r, sc, l);
+    printf("\x1b[6;0Hstage %-3u pad A=o B=x X=tri Y=sq", g_dsStage);
+    {
+        int t, c, shown = 0;
+        char b[40]; int n = 0;
+        b[0] = 0;
+        for (t = 0; t < 8 && shown < 3; t++)
+            for (c = 0; c < 8 && shown < 3; c++)
+                if (g_gsNullSort[t][c]) { n += snprintf(b + n, sizeof b - n, " %d/%d:%u", t, c, g_gsNullSort[t][c]); shown++; }
+        printf("\x1b[7;0Hno handler:%-19.19s", b);
     }
+    if (s_log[0])
+        printf("\x1b[23;0H%-31.31s", s_log);
 }
 unsigned dsPortVBlankCount(void) { return s_vbl; }
 

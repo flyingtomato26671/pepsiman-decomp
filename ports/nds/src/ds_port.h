@@ -4,6 +4,8 @@
 #include <stdint.h>
 #include <stdarg.h>
 void dsPortWaitVBlank(int n);
+void dsPadPollNow(void);
+void dsPortStatus(void);
 unsigned dsPortVBlankCount(void);
 void dsPortLog(const char *fmt, va_list ap);
 void dsPortFatal(const char *msg);

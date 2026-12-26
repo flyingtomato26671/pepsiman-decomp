@@ -12,7 +12,7 @@
 volatile unsigned g_dsStage, g_dsStageArg[4]; /* last place reached, shown by the vblank handler */
 #define STAGE(n) (g_dsStage = (n))
 /* printed from the game's thread only (never from an interrupt: newlib needs a thread) */
-#define DBG(...) (printf("\x1b[18;0H"), printf(__VA_ARGS__))
+#define DBG(...) ((void)0)
 #define RAM_BASE 0x02000000u
 #define END_TAG 0xFFFFFFu
 
@@ -103,8 +103,8 @@ static void loadImageImpl(int x, int y, int w, int h, const uint16_t *src)
     if (w <= 0 || w > 1024 || h <= 0 || h > 512 || x < 0 || y < 0 || x + w > 1024 || y + h > 512) {
         /* not an image: the game was handed something that is not a TIM (shown once) */
         if (!s_badImg++)
-            printf("\x1b[20;0Hbad img %d %d %d %d\nsrc %p ra %p\n%04x %04x %04x %04x %04x %04x\n", x, y, w, h, (const void *)src,
-                __builtin_return_address(0), src[0], src[1], src[2], src[3], src[4], src[5]);
+            printf("\x1b[21;0Hbad img %d %d %d %d\n%p %p\n", x, y, w, h, (const void *)src,
+                __builtin_return_address(0));
         STAGE(3);
         return;
     }
@@ -577,19 +577,29 @@ void dsGxDrawOt(const uint32_t *org, unsigned n)
     g_prof[1] += dsProfNow() - t0;
     frames++;
     if (dsProfNow() - lastT > 33513000u) { /* about once a second, from the game's thread */
-        unsigned i;
-        {
-            unsigned sortm = (g_prof[0] - lastP[0]) / 33513, drawm = (g_prof[1] - lastP[1]) / 33513, waitm = (g_prof[3] - lastP[3]) / 33513;
-            unsigned loadm = (g_prof[4] - lastP[4]) / 33513, discm = (g_prof[5] - lastP[5]) / 33513, tot = (dsProfNow() - lastT) / 33513;
-            unsigned used = sortm + drawm + waitm + loadm + discm;
-            printf("\x1b[16;0Hfr %u of %u ms: sort %u draw %u (tex %u) wait %u load %u disc %u rest %u   \n", frames, tot, sortm, drawm,
-                   (g_prof[2] - lastP[2]) / 33513, waitm, loadm, discm, tot > used ? tot - used : 0);
-        }
-        printf("nat g%u p%u | lit g%u p%u | unlit g%u p%u    \n", g_gsCnt[0], g_gsCnt[1], g_gsCnt[2], g_gsCnt[3], g_gsCnt[4], g_gsCnt[5]);
-        printf("\x1b[15;0Htex hit %u pg %u pal %u full %u budget %u nopal %u ev %u inv %u d>1 %u x<320 %u   \n", g_texSt[0], g_texSt[1], g_texSt[9], g_texSt[2], g_texSt[3], g_texSt[4], g_texSt[5], g_texSt[6], g_texSt[7], g_texSt[8]);
+        unsigned i, tot = (dsProfNow() - lastT) / 33513;
+        unsigned sortm = (g_prof[0] - lastP[0]) / 33513, drawm = (g_prof[1] - lastP[1]) / 33513, waitm = (g_prof[3] - lastP[3]) / 33513;
+        unsigned loadm = (g_prof[4] - lastP[4]) / 33513, discm = (g_prof[5] - lastP[5]) / 33513, texm = (g_prof[2] - lastP[2]) / 33513;
+        unsigned used = sortm + drawm + waitm + loadm + discm;
+        char b[48];
+#define LINE(row, ...) (snprintf(b, sizeof b, __VA_ARGS__), printf("\x1b[%d;0H%-31.31s", row, b))
+        dsPortStatus();
+        LINE(9, "FPS %u  (%u ms)", frames * 1000 / (tot ? tot : 1), tot);
+        LINE(10, "sort %u draw %u tex %u", sortm, drawm, texm);
+        LINE(11, "wait %u load %u disc %u", waitm, loadm, discm);
+        LINE(12, "rest(logic) %u ms", tot > used ? tot - used : 0);
+        LINE(13, "nat g%u p%u 2d%u cull%d on%d", g_dsNatStat[0], g_dsNatStat[1], g_dsNatStat[2], g_dsNatCull, g_dsNatOn);
+        LINE(14, "soft lit g%u p%u", g_gsCnt[2], g_gsCnt[3]);
+        LINE(15, "soft unlit g%u p%u", g_gsCnt[4], g_gsCnt[5]);
+        LINE(16, "tex hit %u pg %u pal %u", g_texSt[0], g_texSt[1], g_texSt[9]);
+        LINE(17, "full %u budget %u nopal %u", g_texSt[2], g_texSt[3], g_texSt[4]);
+        LINE(18, "evict %u inval %u", g_texSt[5], g_texSt[6]);
+        LINE(19, "d>2 %u x<320 %u", g_texSt[7], g_texSt[8]);
+#undef LINE
         for (i = 0; i < 10; i++) g_texSt[i] = 0;
         for (i = 0; i < 6; i++) g_gsCnt[i] = 0;
-        frames = 0; lastT = dsProfNow(); lastP[0] = g_prof[0]; lastP[1] = g_prof[1]; lastP[2] = g_prof[2]; lastP[3] = g_prof[3]; lastP[4] = g_prof[4]; lastP[5] = g_prof[5];
+        frames = 0; lastT = dsProfNow();
+        for (i = 0; i < 6; i++) lastP[i] = g_prof[i];
     }
 }
 

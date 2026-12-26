@@ -36,6 +36,7 @@ int VSync(int mode)
 {
     static unsigned last;
     unsigned now = realVbl();
+    dsPadPollNow(); /* the pad is read here too: a slow frame never waits, so the vblank wait alone would not poll it */
     if (mode == 0) {
         dsPortWaitVBlank(1);
         last = realVbl();
