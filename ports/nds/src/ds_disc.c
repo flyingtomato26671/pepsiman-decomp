@@ -44,7 +44,15 @@ void dsDiscOpen(void)
     }
 }
 
+static int dsDiscReadImpl(int lba, int sectors, void *dst);
 int dsDiscRead(int lba, int sectors, void *dst)
+{
+    unsigned t0 = dsProfNow();
+    int r = dsDiscReadImpl(lba, sectors, dst);
+    g_prof[5] += dsProfNow() - t0;
+    return r;
+}
+static int dsDiscReadImpl(int lba, int sectors, void *dst)
 {
     unsigned char *out = dst;
     if (lba < 0)

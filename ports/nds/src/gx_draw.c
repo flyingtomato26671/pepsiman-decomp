@@ -88,7 +88,14 @@ static const uint16_t *shAt(int x, int y)
 
 static unsigned s_badImg;
 
+static void loadImageImpl(int x, int y, int w, int h, const uint16_t *src);
 void dsGxLoadImage(int x, int y, int w, int h, const uint16_t *src)
+{
+    unsigned t0 = dsProfNow();
+    loadImageImpl(x, y, w, h, src);
+    g_prof[4] += dsProfNow() - t0;
+}
+static void loadImageImpl(int x, int y, int w, int h, const uint16_t *src)
 {
     int r, c;
     STAGE(1);
@@ -101,7 +108,6 @@ void dsGxLoadImage(int x, int y, int w, int h, const uint16_t *src)
         STAGE(3);
         return;
     }
-    DBG("img %d %d %d %d    \n", x, y, w, h);
     for (r = 0; r < h; r++)
         for (c = 0; c < w; c++) {
             uint16_t *d = (uint16_t *)shAt(x + c, y + r);
@@ -140,7 +146,7 @@ static void texEvict(int i)
 {
     PgEnt *e = &s_pg[i];
     if (e->state == 1) {
-        int k, ns = e->depth ? 2 : 1;
+        int k, ns = e->depth == 1 ? 2 : 1;
         for (k = 0; k < ns; k++) s_slotOwn[e->slot + k] = 0;
         g_texSt[5]++;
     }
@@ -169,7 +175,7 @@ static void texInvalidate(int x, int y, int w, int h)
         int px, py, pw;
         if (s_pg[i].state != 1) continue;
         key = s_pg[i].tp; depth = (key >> 7) & 3;
-        px = (key & 15) * 64; py = (key & 16) ? 256 : 0; pw = depth ? 128 : 64;
+        px = (key & 15) * 64; py = (key & 16) ? 256 : 0; pw = depth == 1 ? 128 : 64;
         if (px < x + w && x < px + pw && py < y + h && y < py + 256) { texEvict(i); g_texSt[6]++; }
     }
     for (i = 0; i < NPL; i++) {
@@ -261,6 +267,63 @@ static int buildPal(const uint16_t *cp, int n, uint16_t *pc, uint8_t *map)
     return ident;
 }
 
+/* 15-bit pages (64 x 256 texels = one slot): no palette; PlayStation 0x0000 is transparent, the DS wants alpha in bit 15 */
+#define VAR_DIRECT 0xFFFEu
+static int bindDirect(unsigned key)
+{
+    int i, ent = -1, slot = -1, r, px = (key & 15) * 64, py = (key & 16) ? 256 : 0;
+    uint32_t off;
+    uint16_t *dst;
+    unsigned w;
+    if (px < SH_X0) { g_texSt[8]++; return 0; }
+    for (i = 0; i < NPG; i++)
+        if (s_pg[i].state && s_pg[i].tp == key && s_pg[i].var == VAR_DIRECT) {
+            if (s_pg[i].state == 2) {
+                if (s_pg[i].last == s_frameNo) return 0;
+                texEvict(i);
+                break;
+            }
+            s_pg[i].last = s_frameNo;
+            g_texSt[0]++;
+            if (s_curTex == -2 || s_curPg != i) { GFX_TEX_FORMAT = s_pgWord[i]; s_curPg = i; }
+            s_curTex = 0;
+            return 1;
+        }
+    if (!s_budget) { g_texSt[3]++; return 0; }
+    s_budget--;
+    s_texMiss = 1;
+    for (;;) {
+        if (ent < 0)
+            for (i = 0; i < NPG; i++) if (!s_pg[i].state || (s_pg[i].state == 2 && s_pg[i].last != s_frameNo)) { ent = i; break; }
+        if (slot < 0) slot = findRun(1);
+        if (ent >= 0 && slot >= 0) break;
+        if (!texEvictOldest()) {
+            if (ent < 0) return 0;
+            s_pg[ent].tp = key; s_pg[ent].var = VAR_DIRECT; s_pg[ent].state = 2; s_pg[ent].last = s_frameNo;
+            g_texSt[2]++;
+            return 0;
+        }
+    }
+    for (r = 0; r < 256; r++) {
+        const uint16_t *row = shAt(px, py + r);
+        uint16_t *d = s_pageBuf + r * 64;
+        for (w = 0; w < 64; w++) { uint16_t v = row[w] & 0x7FFF; d[w] = v ? (uint16_t)(v | 0x8000) : 0; }
+    }
+    off = (uint32_t)slot * 32768;
+    vramBanks(-1, 0);
+    dst = (uint16_t *)((uint8_t *)VRAM_A + off);
+    for (w = 0; w < 64 * 256; w++) dst[w] = s_pageBuf[w];
+    vramBanks(1, 0);
+    s_pgWord[ent] = (off >> 3) | (3u << 20) | (5u << 23) | (7u << 26) | (1u << 30); /* 64 x 256, direct colour */
+    s_slotOwn[slot] = (uint8_t)(ent + 1);
+    s_pg[ent].tp = key; s_pg[ent].var = VAR_DIRECT; s_pg[ent].state = 1; s_pg[ent].depth = 2;
+    s_pg[ent].slot = slot; s_pg[ent].last = s_frameNo;
+    g_texSt[1]++;
+    if (s_curTex == -2 || s_curPg != ent) { GFX_TEX_FORMAT = s_pgWord[ent]; s_curPg = ent; }
+    s_curTex = 0;
+    return 1;
+}
+
 /* returns 1 and binds when the page can be drawn textured */
 static int bindTexImpl(unsigned tpage, unsigned clut)
 {
@@ -271,7 +334,8 @@ static int bindTexImpl(unsigned tpage, unsigned clut)
     static int lastPg, lastPl;
     uint16_t pc[256];
     uint8_t map[256];
-    if (depth > 1) { g_texSt[7]++; return 0; }
+    if (depth > 2) { g_texSt[7]++; return 0; }
+    if (depth == 2) return bindDirect(key);
     if (key == lastKey && clut == lastClut && s_pg[lastPg].state == 1 && s_pl[lastPl].state == 1 &&
         s_pg[lastPg].tp == key && s_pl[lastPl].clut == clut &&
         s_pg[lastPg].var == (s_pl[lastPl].ident ? VAR_SHARED : clut)) {
@@ -504,18 +568,24 @@ void dsGxDrawOtImpl(const uint32_t *org, unsigned n);
 void dsGxDrawOt(const uint32_t *org, unsigned n)
 {
     unsigned t0 = dsProfNow();
-    static unsigned lastP[4], lastT, frames;
+    static unsigned lastP[6], lastT, frames;
     dsGxDrawOtImpl(org, n);
     g_prof[1] += dsProfNow() - t0;
     frames++;
     if (dsProfNow() - lastT > 33513000u) { /* about once a second, from the game's thread */
         unsigned i;
-        printf("\x1b[16;0Hfr %u  sort %u draw %u tex %u wait %u ms   \n", frames, (g_prof[0] - lastP[0]) / 33513, (g_prof[1] - lastP[1]) / 33513, (g_prof[2] - lastP[2]) / 33513, (g_prof[3] - lastP[3]) / 33513);
+        {
+            unsigned sortm = (g_prof[0] - lastP[0]) / 33513, drawm = (g_prof[1] - lastP[1]) / 33513, waitm = (g_prof[3] - lastP[3]) / 33513;
+            unsigned loadm = (g_prof[4] - lastP[4]) / 33513, discm = (g_prof[5] - lastP[5]) / 33513, tot = (dsProfNow() - lastT) / 33513;
+            unsigned used = sortm + drawm + waitm + loadm + discm;
+            printf("\x1b[16;0Hfr %u of %u ms: sort %u draw %u (tex %u) wait %u load %u disc %u rest %u   \n", frames, tot, sortm, drawm,
+                   (g_prof[2] - lastP[2]) / 33513, waitm, loadm, discm, tot > used ? tot - used : 0);
+        }
         printf("nat g%u p%u | lit g%u p%u | unlit g%u p%u    \n", g_gsCnt[0], g_gsCnt[1], g_gsCnt[2], g_gsCnt[3], g_gsCnt[4], g_gsCnt[5]);
         printf("\x1b[15;0Htex hit %u pg %u pal %u full %u budget %u nopal %u ev %u inv %u d>1 %u x<320 %u   \n", g_texSt[0], g_texSt[1], g_texSt[9], g_texSt[2], g_texSt[3], g_texSt[4], g_texSt[5], g_texSt[6], g_texSt[7], g_texSt[8]);
         for (i = 0; i < 10; i++) g_texSt[i] = 0;
         for (i = 0; i < 6; i++) g_gsCnt[i] = 0;
-        frames = 0; lastT = dsProfNow(); lastP[0] = g_prof[0]; lastP[1] = g_prof[1]; lastP[2] = g_prof[2]; lastP[3] = g_prof[3];
+        frames = 0; lastT = dsProfNow(); lastP[0] = g_prof[0]; lastP[1] = g_prof[1]; lastP[2] = g_prof[2]; lastP[3] = g_prof[3]; lastP[4] = g_prof[4]; lastP[5] = g_prof[5];
     }
 }
 
