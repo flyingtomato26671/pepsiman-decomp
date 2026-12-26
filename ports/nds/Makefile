@@ -86,6 +86,11 @@ $(BUILDDIR)/game/%.o: $(ROOT)/src/%.c
 	@mkdir -p $(dir $@)
 	$(CC) $(ARCH) -ffunction-sections -fdata-sections $(GAME_FLAGS) $(GAME_EXTRA) -MMD -MP -c -o $@ $<
 
+# the hot code is built as ARM, not Thumb: the ARM946E has smull/umull and the 64-bit maths of the GTE and of the
+# native drawing would otherwise be library calls (Thumb-1 has no long multiply)
+ARCH_ARM := -marm -mcpu=arm946e-s+nofp
+$(BUILDDIR)/psyz/%.o: ARCH := $(ARCH_ARM)
+$(BUILDDIR)/ds/gx_draw.o: CFLAGS += -marm
 $(BUILDDIR)/psyz/%.o: $(PSYZ)/%.c
 	@mkdir -p $(dir $@)
 	$(CC) $(ARCH) -ffunction-sections -fdata-sections $(PSYZ_FLAGS) -MMD -MP -c -o $@ $<
