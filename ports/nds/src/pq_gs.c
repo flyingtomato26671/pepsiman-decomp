@@ -14,6 +14,7 @@ static MATRIX s_ws;          /* world -> screen (the view) */
 static MATRIX s_lightDir;    /* rows: unit direction of each flat light (world) */
 static MATRIX s_lightCol;    /* columns: colour of each flat light */
 unsigned g_gsNullSort[8][8];
+unsigned g_gsCnt[6]; /* this frame: native groups, native prims, soft lit groups, soft lit prims, soft unlit groups, soft unlit prims */
 int g_gsDbg[40];    /* debug: the last object sorted (shown on the bottom screen) */ /* handlers a primitive group wanted that the table does not have */
 
 /* ---- integer matrices: R is s16 4.12, t is s32 ------------------------------------------- */
@@ -308,8 +309,9 @@ static void sortObject(GsDOBJ2 *objp, GsOT *otp, int shift, u_long *scratch)
             col = (flag & 1) ? ((objp->attribute & 0xE00) ? 7 : 6) : 0;
             fn = gTmdSortFuncs[type][col];
             if (col != 0 && fn && dsNatTry(&rm, geomH, prim, vtx, n, shift, otp, &pkt)) {
-                /* drawn by the hardware: a marker is in the OT */
+                g_gsCnt[0]++; g_gsCnt[1] += n;
             } else if (fn) {
+                g_gsCnt[col ? 4 : 2]++; g_gsCnt[col ? 5 : 3] += n;
                 if (col == 0)
                     pkt = (PACKET *)fn(prim, vtx, nrm, pkt, n, shift, otp);
                 else

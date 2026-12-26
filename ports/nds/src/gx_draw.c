@@ -23,6 +23,7 @@ static int s_ofx = 160, s_ofy = 120; /* PS1 draw offset (the Gs library centres 
 static int s_z;                      /* depth of the 2D layer being drawn: far (backdrop) or near (overlay) */
 static int s_clr = 0, s_clg = 0, s_clb = 0;
 static unsigned s_prims, s_polyId;
+extern unsigned g_gsCnt[6]; /* pq_gs.c: groups sorted this second */
 static int s_inited;
 
 void dsGxInit(void)
@@ -310,8 +311,17 @@ void dsGxDrawOtImpl(const uint32_t *org, unsigned n);
 void dsGxDrawOt(const uint32_t *org, unsigned n)
 {
     unsigned t0 = dsProfNow();
+    static unsigned lastP[3], lastT, frames;
     dsGxDrawOtImpl(org, n);
     g_prof[1] += dsProfNow() - t0;
+    frames++;
+    if (dsProfNow() - lastT > 33513000u) { /* about once a second, from the game's thread */
+        unsigned i;
+        printf("\x1b[16;0Hfr %u  sort %u draw %u tex %u ms   \n", frames, (g_prof[0] - lastP[0]) / 33513, (g_prof[1] - lastP[1]) / 33513, (g_prof[2] - lastP[2]) / 33513);
+        printf("nat g%u p%u | lit g%u p%u | unlit g%u p%u    \n", g_gsCnt[0], g_gsCnt[1], g_gsCnt[2], g_gsCnt[3], g_gsCnt[4], g_gsCnt[5]);
+        for (i = 0; i < 6; i++) g_gsCnt[i] = 0;
+        frames = 0; lastT = dsProfNow(); lastP[0] = g_prof[0]; lastP[1] = g_prof[1]; lastP[2] = g_prof[2];
+    }
 }
 
 /* ---- native 3D: unlit TMD groups drawn by the hardware ---------------------------------------
@@ -331,7 +341,7 @@ static NatGrp s_nat[NAT_MAX];
 static unsigned s_natN, s_natPolys, s_natCap;
 int g_dsNatOn = 1;
 int g_dsNatCull = 0; /* 0 cull front (PS1-visible = GL back), 1 cull back, 2 none */
-unsigned g_dsNatStat[4]; /* groups, polygons, 2D prims, groups refused */
+unsigned g_dsNatStat[4];
 
 int dsGxNatGroup(const int32_t *r9, const int32_t *t3, const uint32_t *prim, const int16_t *vtx, unsigned n, int h)
 {
