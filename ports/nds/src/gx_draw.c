@@ -324,7 +324,7 @@ static int bindDirect(unsigned key)
     dst = (uint16_t *)((uint8_t *)VRAM_A + off);
     for (w = 0; w < 64 * 256; w++) dst[w] = s_pageBuf[w];
     vramBanks(1, 0);
-    s_pgWord[ent] = (off >> 3) | (3u << 20) | (5u << 23) | (7u << 26) | (1u << 30); /* 64 x 256, direct colour */
+    s_pgWord[ent] = (off >> 3) | (3u << 20) | (5u << 23) | (7u << 26); /* 64 x 256, direct colour */
     s_slotOwn[slot] = (uint8_t)(ent + 1);
     s_pg[ent].tp = key; s_pg[ent].var = VAR_DIRECT; s_pg[ent].state = 1; s_pg[ent].depth = 2;
     s_pg[ent].slot = slot; s_pg[ent].last = s_frameNo;
@@ -473,7 +473,7 @@ static int bindTexImpl(unsigned tpage, unsigned clut)
             for (w = 0; w < words; w++) dst[w] = s_pageBuf[w];
             vramBanks(1, 0);
             /* GFX_TEX_FORMAT: offset >> 3, 256 x 256, 16 / 256 colours, colour 0 transparent, texcoord mode */
-            s_pgWord[ent] = (off >> 3) | (5u << 20) | (5u << 23) | ((depth ? 4u : 3u) << 26) | (1u << 29) | (1u << 30);
+            s_pgWord[ent] = (off >> 3) | (5u << 20) | (5u << 23) | ((depth ? 4u : 3u) << 26) | (1u << 29);
         }
         for (i = 0; i < ns; i++) s_slotOwn[slot + i] = (uint8_t)(ent + 1);
         s_pg[ent].tp = key; s_pg[ent].var = var; s_pg[ent].state = 1; s_pg[ent].depth = depth;
@@ -734,11 +734,12 @@ static int natKeep(const NatGrp *g, const unsigned *vn, unsigned nv, int dbl)
         if (outL | outR | outT | outB) { s_natCulled++; return 0; }
     }
     if (!dbl && g_dsNatCull != 2 && !behind) {
-        long long ax = (cx[1] - cx[0]) >> 3, ay = (cy[1] - cy[0]) >> 3, az = (cz[1] - cz[0]) >> 3;
-        long long bx = (cx[2] - cx[0]) >> 3, by = (cy[2] - cy[0]) >> 3, bz = (cz[2] - cz[0]) >> 3;
+        /* full precision: the edges of a limb are a few dozen units, shifting them flipped the sign */
+        long long ax = cx[1] - cx[0], ay = cy[1] - cy[0], az = cz[1] - cz[0];
+        long long bx = cx[2] - cx[0], by = cy[2] - cy[0], bz = cz[2] - cz[0];
         long long nx = ay * bz - az * by, ny = az * bx - ax * bz, nz = ax * by - ay * bx;
-        long long d = nx * (cx[0] >> 3) + ny * (cy[0] >> 3) + nz * (cz[0] >> 3);
-        if (g_dsNatCull == 0 ? d <= 0 : d >= 0) { s_natCulled++; return 0; }
+        long long d = nx * cx[0] + ny * cy[0] + nz * cz[0];
+        if (d != 0 && (g_dsNatCull == 0 ? d < 0 : d > 0)) { s_natCulled++; return 0; } /* edge-on polygons go to the engine */
     }
     return 1;
 }
