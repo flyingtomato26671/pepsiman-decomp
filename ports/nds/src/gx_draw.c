@@ -1544,7 +1544,7 @@ static void hwLightSetup(const NatGrp *g, const m4x3 *mv)
     glMatrixMode(GL_MODELVIEW);
     glLoadIdentity();
     for (j = 0; j < 3; j++) {
-        const int *row = &g->llm[j * 3];
+        const int32_t *row = &g->llm[j * 3];
         int len = sqrt32(row[0] * row[0] + row[1] * row[1] + row[2] * row[2]), c[3], sc;
         uint32_t col = 0;
         if (len < 64) { GFX_LIGHT_COLOR = (j << 30); continue; }
