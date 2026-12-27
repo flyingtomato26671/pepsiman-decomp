@@ -792,7 +792,6 @@ void dsGxDrawOt(const uint32_t *org, unsigned n)
  * (depth buffer, culling, perspective-correct textures), then the rest of the OT (overlays). */
 /* The native pass's hot code runs from the ARM9's instruction TCM (single-cycle, no cache misses against the slow main RAM) */
 #define SR_ITCM __attribute__((section(".itcm.text"), long_call, noinline))
-#define NAT_MAX 448
 typedef struct {
     int32_t r[9], t[3];
     const uint32_t *prim;
@@ -804,7 +803,25 @@ typedef struct {
     const int16_t *nrm;
     int32_t llm[9], lcm[9], bk[3], light0[3];
 } NatGrp;
-static NatGrp s_nat[NAT_MAX];
+static NatGrp *s_nat;   /* from the heap: as many groups as fit (a scene with many lit parts needs several hundred) */
+static unsigned s_natMax;
+static void natInit(void)
+{
+    static int tried;
+    unsigned n;
+    if (tried) return;
+    tried = 1;
+    for (n = 1024; n >= 320; n -= 192) {
+        void *blk = malloc(n * sizeof(NatGrp)), *probe;
+        if (!blk) continue;
+        probe = malloc(98304); /* the plane cache and the rest of the program take what is left */
+        if (!probe) { free(blk); continue; }
+        free(probe);
+        s_nat = (NatGrp *)blk;
+        s_natMax = n;
+        return;
+    }
+}
 static unsigned s_natN, s_natPolys, s_natCap;
 int g_dsNatOn = 1;
 int g_dsNatCull = 0; /* 0 cull front (PS1-visible = GL back), 1 cull back, 2 none */
@@ -814,7 +831,8 @@ int dsGxNatGroup(const int32_t *r9, const int32_t *t3, const uint32_t *prim, con
 {
     NatGrp *g;
     int i;
-    if (!g_dsNatOn || s_natN >= NAT_MAX) { g_dsNatStat[3]++; return -1; }
+    if (!s_nat) natInit();
+    if (!g_dsNatOn || s_natN >= s_natMax) { g_dsNatStat[3]++; return -1; }
     g = &s_nat[s_natN];
     for (i = 0; i < 9; i++) g->r[i] = r9[i];
     for (i = 0; i < 3; i++) g->t[i] = t3[i];
@@ -1161,8 +1179,10 @@ static inline uint32_t litWord(const NatGrp *g, const int16_t *n)
 }
 
 /* lighting and environment coordinates of a normal, once per normal */
-typedef struct { uint32_t tag, gen, litw; int16_t mx, my; } NCache;
+typedef struct { uint32_t tag, gen, litw; } NCache;
+typedef struct { uint32_t tag, gen; int16_t mx, my; } NEnv;
 static NCache s_nc[512];
+static NEnv s_ne[512];
 static inline const NCache *ncGet(const NatGrp *g, unsigned gi, unsigned idx)
 {
     NCache *e = &s_nc[(idx + gi * 131u) & 511];
@@ -1170,6 +1190,17 @@ static inline const NCache *ncGet(const NatGrp *g, unsigned gi, unsigned idx)
     if (e->tag != tag || e->gen != s_frameNo) {
         const int16_t *nr = g->nrm + idx * 4;
         e->litw = litWord(g, nr);
+        e->tag = tag; e->gen = s_frameNo;
+    }
+    return e;
+}
+/* the environment layer's coordinates of a normal, only for groups that have the layer */
+static inline const NEnv *neGet(const NatGrp *g, unsigned gi, unsigned idx)
+{
+    NEnv *e = &s_ne[(idx + gi * 131u) & 511];
+    uint32_t tag = (gi << 16) | idx;
+    if (e->tag != tag || e->gen != s_frameNo) {
+        const int16_t *nr = g->nrm + idx * 4;
         e->mx = (int16_t)((g->r[0] * nr[0] + g->r[1] * nr[1] + g->r[2] * nr[2]) >> 12);
         e->my = (int16_t)((g->r[3] * nr[0] + g->r[4] * nr[1] + g->r[5] * nr[2]) >> 12);
         e->tag = tag; e->gen = s_frameNo;
@@ -1561,7 +1592,7 @@ SR_ITCM static void natLit(const NatGrp *g, unsigned gi, unsigned cull)
                 for (k = 0; k < nv; k++) {
                     unsigned j = nv == 4 ? order4[k] : k;
                     const int16_t *v = g->vtx + (nn[j] >> 16) * 4;
-                    const NCache *nc = ncGet(g, gi, nn[j] & 0xFFFF);
+                    const NEnv *nc = neGet(g, gi, nn[j] & 0xFFFF);
                     int mx = nc->mx, my = nc->my;
                     colourT((uint32_t)g->light0[0] | (uint32_t)g->light0[1] << 8 | (uint32_t)g->light0[2] << 16, 1, 0x26);
                     xTex(((mx >> 7) + 0x20) << 4, (((my >> 7) - 0x20) & 0xFF) << 4);
