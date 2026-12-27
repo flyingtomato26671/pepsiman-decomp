@@ -135,6 +135,7 @@ static void loadImageImpl(int x, int y, int w, int h, const uint16_t *src)
 /* rect: x0 / 32 (3 bits), y0 / 32 (3), log2 width - 5 (2), log2 height - 5 (2) */
 #define RECT(x0, y0, wl, hl) (((x0) >> 5) | (((y0) >> 5) << 3) | (((wl) - 5) << 6) | (((hl) - 5) << 8))
 #define RECT_WHOLE RECT(0, 0, 8, 8)
+#define RHALF (1u << 10) /* the native pass keeps a rectangle at half resolution (every other texel and row) */
 #define RX0(r) (((r) & 7) << 5)
 #define RY0(r) ((((r) >> 3) & 7) << 5)
 #define RWL(r) ((((r) >> 6) & 3) + 5)
@@ -431,7 +432,7 @@ static int bindTexImpl(unsigned tpage, unsigned clut, unsigned rect)
 {
     unsigned depth = (tpage >> 7) & 3, key = tpage & 0x19F;
     int i, pl = -1, pg = -1, n, px, py, var;
-    unsigned units, wl = RWL(rect), hl = RHL(rect);
+    unsigned units, wl = RWL(rect), hl = RHL(rect), half = (rect >> 10) & 1, tw = (1u << wl) >> half, th = (1u << hl) >> half;
     const uint16_t *cp;
     static unsigned lastKey = ~0u, lastClut, lastRect;
     static int lastPg, lastPl;
@@ -450,7 +451,7 @@ static int bindTexImpl(unsigned tpage, unsigned clut, unsigned rect)
     px = (key & 15) * 64;
     py = (key & 16) ? 256 : 0;
     n = depth ? 256 : 16;
-    units = ((1u << wl) * (1u << hl) >> (depth ? 0 : 1)) >> 9;
+    units = (tw * th >> (depth ? 0 : 1)) >> 9;
     if (px < SH_X0) { g_texSt[8]++; return 0; }
 
     /* the palette */
@@ -521,8 +522,8 @@ static int bindTexImpl(unsigned tpage, unsigned clut, unsigned rect)
             return 0;
         }
         {
-            unsigned bytes = (1u << wl) >> (depth ? 0 : 1);              /* bytes per converted row */
-            unsigned rows = 1u << hl, col = RX0(rect) >> (depth ? 1 : 2); /* first halfword of the row */
+            unsigned bytes = tw >> (depth ? 0 : 1);                       /* bytes per converted row */
+            unsigned rows = th, col = RX0(rect) >> (depth ? 1 : 2);        /* first halfword of the row */
             unsigned row0 = RY0(rect);
             uint8_t tab[256]; /* 4-bit: a byte holds two texels */
             uint8_t *pb = (uint8_t *)s_pageBuf;
@@ -534,9 +535,17 @@ static int bindTexImpl(unsigned tpage, unsigned clut, unsigned rect)
                     for (k = 0; k < 256; k++) tab[k] = map[k & 15] | map[k >> 4] << 4;
             }
             for (r = 0; r < (int)rows; r++) {
-                const uint16_t *row = shAt(px, py + row0 + r) + col;
+                const uint16_t *row = shAt(px, py + row0 + (r << half)) + col;
                 uint8_t *d = pb + r * bytes;
                 unsigned q;
+                if (half) { /* every other texel of every other row */
+                    if (depth) for (q = 0; q < bytes; q++) { unsigned t = row[q] & 0xFF; d[q] = ident ? (uint8_t)t : map[t]; }
+                    else for (q = 0; q < bytes; q++) {
+                        unsigned v = row[q], n0 = v & 15, n2 = (v >> 8) & 15;
+                        d[q] = ident ? (uint8_t)(n0 | n2 << 4) : (uint8_t)(map[n0] | map[n2] << 4);
+                    }
+                    continue;
+                }
                 if (ident) { memcpy(d, row, bytes); continue; } /* same layout: low nibble / byte first */
                 for (q = 0; q < bytes; q += 2) {
                     uint16_t v = row[q >> 1];
@@ -555,7 +564,7 @@ static int bindTexImpl(unsigned tpage, unsigned clut, unsigned rect)
             for (w = 0; w < words; w++) dst[w] = s_pageBuf[w];
             texBank(slot, 1);
             /* GFX_TEX_FORMAT: offset >> 3, size, 16 / 256 colours, colour 0 transparent, texcoord mode */
-            s_pgWord[ent] = (off >> 3) | ((wl - 3) << 20) | ((hl - 3) << 23) | ((depth ? 4u : 3u) << 26) | (1u << 29);
+            s_pgWord[ent] = (off >> 3) | ((wl - half - 3) << 20) | ((hl - half - 3) << 23) | ((depth ? 4u : 3u) << 26) | (1u << 29);
         }
         for (i = 0; i < (int)units; i++) s_slotOwn[slot + i] = (uint16_t)(ent + 1);
         s_pg[ent].tp = key; s_pg[ent].var = (uint16_t)var; s_pg[ent].rect = (uint16_t)rect; s_pg[ent].state = 1; s_pg[ent].depth = depth;
@@ -576,7 +585,7 @@ static void texOff(void)
 /* The native pass binds the smallest rectangle of a page that holds a polygon's texture coordinates (the whole page for 15-bit
  * pages); the coordinates are then taken from the rectangle's corner s_uvOu, s_uvOv. A polygon inside the rectangle already
  * bound (same page and CLUT) does not bind again. */
-static unsigned s_uvOu, s_uvOv; /* corner of the bound rectangle */
+static unsigned s_uvOu, s_uvOv, s_uvSh = 4; /* corner of the bound rectangle; texture coordinates are << 4 (full) or << 3 (half resolution) */
 static inline int rectInside(unsigned r, unsigned o)
 {
     unsigned x = RX0(r), y = RY0(r), ox = RX0(o), oy = RY0(o);
@@ -585,7 +594,7 @@ static inline int rectInside(unsigned r, unsigned o)
 static inline unsigned uvRect(unsigned tpage, const uint32_t *uv, unsigned nv)
 {
     unsigned j, umin = 255, umax = 0, vmin = 255, vmax = 0, wl, hl;
-    if (((tpage >> 7) & 3) > 1) return RECT_WHOLE;
+    if (((tpage >> 7) & 3) > 1) return RECT_WHOLE; /* 15-bit pages: whole, full resolution */
     for (j = 0; j < nv; j++) {
         unsigned u = uv[j] & 0xFF, v = (uv[j] >> 8) & 0xFF;
         if (u < umin) umin = u;
@@ -595,13 +604,13 @@ static inline unsigned uvRect(unsigned tpage, const uint32_t *uv, unsigned nv)
     }
     for (wl = 6; wl < 8 && (umin >> wl) != (umax >> wl); wl++) {} /* 64 texels at least: fewer, larger rectangles, fewer conversions */
     for (hl = 6; hl < 8 && (vmin >> hl) != (vmax >> hl); hl++) {}
-    return RECT((umin >> wl) << wl, (vmin >> hl) << hl, wl, hl);
+    return RECT((umin >> wl) << wl, (vmin >> hl) << hl, wl, hl) | RHALF;
 }
 static int bindTexRect(unsigned tpage, unsigned clut, unsigned rect)
 {
     int r = bindTexImpl(tpage, clut, rect);
     if (s_texMiss) { g_prof[2] += dsProfNow() - s_texT0; s_texMiss = 0; }
-    s_uvOu = RX0(rect); s_uvOv = RY0(rect);
+    s_uvOu = RX0(rect); s_uvOv = RY0(rect); s_uvSh = (rect & RHALF) ? 3 : 4;
     if (rect == RECT_WHOLE) g_texSt[11]++; else g_texSt[10]++;
     return r;
 }
@@ -1134,7 +1143,7 @@ SR_ITCM static void natLit(const NatGrp *g, unsigned gi, unsigned cull)
                     unsigned j = nv == 4 ? order4[k] : k;
                     const int16_t *v = g->vtx + (nn[j] >> 16) * 4;
                     colourT(ncGet(g, gi, nn[j] & 0xFFFF)->litw, ok, mode);
-                    if (ok) xTex(((uv[j] & 0xFF) - s_uvOu) << 4, (((uv[j] >> 8) & 0xFF) - s_uvOv) << 4);
+                    if (ok) xTex(((uv[j] & 0xFF) - s_uvOu) << s_uvSh, (((uv[j] >> 8) & 0xFF) - s_uvOv) << s_uvSh);
                     xVtx(v[0], v[1], v[2]);
                 }
                 s_natPolys++;
@@ -1231,7 +1240,7 @@ SR_ITCM static void natDraw(int cx, int cy)
                 unsigned vn = (vi[j >> 1] >> ((j & 1) * 16)) & 0xFFFF;
                 const int16_t *v = g->vtx + vn * 4;
                 colourT(gour ? col[j] : col[0], ok, mode);
-                if (ok) xTex(((uv[j] & 0xFF) - s_uvOu) << 4, (((uv[j] >> 8) & 0xFF) - s_uvOv) << 4);
+                if (ok) xTex(((uv[j] & 0xFF) - s_uvOu) << s_uvSh, (((uv[j] >> 8) & 0xFF) - s_uvOv) << s_uvSh);
                 xVtx(v[0], v[1], v[2]);
             }
             s_natPolys++;
