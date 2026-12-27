@@ -124,7 +124,7 @@ static void loadImageImpl(int x, int y, int w, int h, const uint16_t *src)
  * Texture VRAM (banks A-D, 512 KB) is 1024 units of 512 bytes. A rectangle is shared by every CLUT that needs no texel remap;
  * only a CLUT that holds black (0x0000, transparent on the PlayStation) anywhere but index 0 needs its own remapped copy.
  * Rectangles are converted when first drawn (BUDGET_UNITS per frame), freed least recently used. */
-#define NPG 256
+#define NPG 512
 #define NPL 160
 #define NSLOT 1024 /* units of 512 bytes */
 #define NPAL4 128
@@ -145,7 +145,7 @@ static PgEnt s_pg[NPG];
 static PlEnt s_pl[NPL];
 static uint32_t s_pgWord[NPG], s_plWord[NPL];
 static uint8_t s_plIdx[32768];      /* CLUT position -> palette entry (0xFF none): no scanning on the hot path */
-#define PH_N 1024
+#define PH_N 2048
 #define PH_NONE 0xFFFFu
 #define PH_DEAD 0xFFFEu
 static uint16_t s_pgHash[PH_N];     /* (page key, variant, rectangle) -> page entry */
@@ -159,7 +159,7 @@ static uint16_t s_pageBuf[256 * 256 / 2];
 
 static inline unsigned pgHash(unsigned tp, unsigned var, unsigned rect)
 {
-    return ((tp * 0x9E3779B1u) ^ (var * 0x85EBCA6Bu) ^ (rect * 0xC2B2AE35u)) >> 22; /* 10 bits */
+    return ((tp * 0x9E3779B1u) ^ (var * 0x85EBCA6Bu) ^ (rect * 0xC2B2AE35u)) >> 21; /* 11 bits */
 }
 static int pgFind(unsigned tp, unsigned var, unsigned rect)
 {
@@ -593,8 +593,8 @@ static inline unsigned uvRect(unsigned tpage, const uint32_t *uv, unsigned nv)
         if (v < vmin) vmin = v;
         if (v > vmax) vmax = v;
     }
-    for (wl = 5; wl < 8 && (umin >> wl) != (umax >> wl); wl++) {}
-    for (hl = 5; hl < 8 && (vmin >> hl) != (vmax >> hl); hl++) {}
+    for (wl = 6; wl < 8 && (umin >> wl) != (umax >> wl); wl++) {} /* 64 texels at least: fewer, larger rectangles, fewer conversions */
+    for (hl = 6; hl < 8 && (vmin >> hl) != (vmax >> hl); hl++) {}
     return RECT((umin >> wl) << wl, (vmin >> hl) << hl, wl, hl);
 }
 static int bindTexRect(unsigned tpage, unsigned clut, unsigned rect)
