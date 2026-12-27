@@ -43,6 +43,7 @@ static void dsPadPoll(void)
         if ((k & KEY_L) && (k & KEY_R)) {
             if (d & KEY_X) g_dsDry = (g_dsDry + 1) & 3;                     /* L+R+X: send nothing to the geometry engine (timing) */
             if (d & KEY_SELECT) g_dsNatOn = !g_dsNatOn;           /* L+R+SELECT: hardware 3D on/off */
+            if (d & KEY_A) g_dsHwLit = !g_dsHwLit;                /* L+R+A: lighting by the geometry engine / by the CPU */
             if (d & KEY_B) g_dsNoLit = !g_dsNoLit;                /* L+R+B: skip the lit groups (the racer): timing */
             if ((d & KEY_LEFT) && g_dsFar > 1000) g_dsFar -= 1000;  /* L+R+left / right: draw distance */
             if ((d & KEY_RIGHT) && g_dsFar < 40000) g_dsFar += 1000;
@@ -52,6 +53,7 @@ static void dsPadPoll(void)
             if (d & KEY_X) k &= ~KEY_X;
             if (d & KEY_Y) k &= ~KEY_Y;
             if (d & KEY_B) k &= ~KEY_B;
+            if (d & KEY_A) k &= ~KEY_A;
             if (d & (KEY_LEFT | KEY_RIGHT)) k &= ~(KEY_LEFT | KEY_RIGHT);
         }
     }

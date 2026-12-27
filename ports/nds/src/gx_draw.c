@@ -162,6 +162,7 @@ static uint16_t s_pageBuf[256 * 256 / 2];
 extern unsigned g_bkSt[5];
 unsigned g_litSt[2];        /* lit groups and polygons drawn this second */
 int g_dsNoLit;
+int g_dsHwLit = 1; /* lighting by the geometry engine (L+R+A) */
 int g_dsFar = 6000;         /* groups wholly farther than this (camera z) are not drawn: L+R+left / right; the game's fog is fully closed at 8000 */
 static unsigned s_farCut, s_plBuilt, s_plWipes;
 
@@ -770,7 +771,7 @@ void dsGxDrawOt(const uint32_t *org, unsigned n)
         LINE(20, "cnt %u 2D %u nat %u flush %u", (g_prof[6] - lastP[6]) / 33513, (g_prof[7] - lastP[7]) / 33513, (g_prof[8] - lastP[8]) / 33513, (g_prof[9] - lastP[9]) / 33513);
         LINE(13, "nat g%u p%u 2d %u C=%d N=%d", g_dsNatStat[0], g_dsNatStat[1], g_dsNatStat[2], g_dsNatCull, g_dsNatOn);
         LINE(8, "cpu culled %u of %u", g_dsNatStat[4], g_dsNatStat[5]);
-        LINE(14, "lit g%u p%u nolit %d", g_litSt[0], g_litSt[1], g_dsNoLit);
+        LINE(14, "lit g%u p%u nolit %d hw %d", g_litSt[0], g_litSt[1], g_dsNoLit, g_dsHwLit);
         g_litSt[0] = g_litSt[1] = 0;
         LINE(15, "soft unlit g%u p%u", g_gsCnt[4], g_gsCnt[5]);
         LINE(16, "tex hit %u pg %u pal %u", g_texSt[0], g_texSt[1], g_texSt[9]);
@@ -1533,15 +1534,63 @@ SR_ITCM static void drawBaked(const NatGrp *g, const PSet *ps)
     }
 }
 
-SR_ITCM static void natLit(const NatGrp *g, unsigned gi, unsigned cull)
+/* Lighting by the geometry engine. The PlayStation's light matrix rows are the (object space) directions towards the lights and
+ * the colour matrix columns their colours: the engine gets the same three lights (direction = minus the row, colour = the
+ * column scaled by the row's length), the background colour as the emission, and the normals untransformed (the vector matrix
+ * is the identity while the position matrix carries the object's placement). Per vertex the CPU sends one packed normal. */
+static void hwLightSetup(const NatGrp *g, const m4x3 *mv)
+{
+    unsigned j, k;
+    glMatrixMode(GL_MODELVIEW);
+    glLoadIdentity();
+    for (j = 0; j < 3; j++) {
+        const int *row = &g->llm[j * 3];
+        int len = sqrt32(row[0] * row[0] + row[1] * row[1] + row[2] * row[2]), c[3], sc;
+        uint32_t col = 0;
+        if (len < 64) { GFX_LIGHT_COLOR = (j << 30); continue; }
+        sc = div32(511 << 12, len);
+        for (k = 0; k < 3; k++) {
+            int d = -((row[k] * sc) >> 12);
+            c[k] = d > 511 ? 511 : d < -512 ? -512 : d;
+        }
+        for (k = 0; k < 3; k++) {
+            int v = (g->lcm[k * 3 + j] * len) >> 19;
+            col |= (uint32_t)(v < 0 ? 0 : v > 31 ? 31 : v) << (k * 5);
+        }
+        GFX_LIGHT_VECTOR = (j << 30) | ((uint32_t)c[0] & 0x3FF) | ((uint32_t)c[1] & 0x3FF) << 10 | ((uint32_t)c[2] & 0x3FF) << 20;
+        GFX_LIGHT_COLOR = (j << 30) | col;
+    }
+    {
+        uint32_t em = 0;
+        for (k = 0; k < 3; k++) {
+            int v = g->bk[k] >> 7;
+            em |= (uint32_t)(v < 0 ? 0 : v > 31 ? 31 : v) << (k * 5);
+        }
+        GFX_DIFFUSE_AMBIENT = 0x7FFF;
+        GFX_SPECULAR_EMISSION = em << 16;
+    }
+    glMatrixMode(GL_POSITION);
+    glLoadMatrix4x3(mv);
+    glMatrixMode(GL_MODELVIEW);
+}
+static inline uint32_t nrmWord(const int16_t *n)
+{
+    int x = n[0] >> 3, y = n[1] >> 3, z = n[2] >> 3;
+    x = x > 511 ? 511 : x < -512 ? -512 : x;
+    y = y > 511 ? 511 : y < -512 ? -512 : y;
+    z = z > 511 ? 511 : z < -512 ? -512 : z;
+    return ((uint32_t)x & 0x3FF) | ((uint32_t)y & 0x3FF) << 10 | ((uint32_t)z & 0x3FF) << 20;
+}
+
+SR_ITCM static void natLit(const NatGrp *g, unsigned gi, unsigned cull, int hw)
 {
     static const uint8_t order4[4] = {0, 1, 3, 2};
     unsigned mode = g->hdr >> 24, nv = (mode & 8) ? 4 : 3, stride = ((g->hdr >> 8) & 0xFF) + 1, i, k, inBegin = 0, pass;
     int trans = (g->kind == 3) || (mode & 2);
-    unsigned lastKey = ~0u;
+    unsigned lastKey = ~0u, lbits = hw ? (POLY_FORMAT_LIGHT0 | POLY_FORMAT_LIGHT1 | POLY_FORMAT_LIGHT2) : 0;
     int lastCell = -2;
     for (pass = 0; pass < (g->kind == 2 ? 2u : 1u); pass++) {
-        if (pass == 0 && !trans) glPolyFmt(POLY_ALPHA(31) | cull | POLY_ID(0));
+        if (pass == 0 && !trans) glPolyFmt(POLY_ALPHA(31) | cull | POLY_ID(0) | lbits);
         for (i = 0; i < g->n && s_natPolys < s_natCap; i++) {
             const uint32_t *w = g->prim + i * stride, *uv = w + 1, *nn = w + 1 + nv;
             int ok;
@@ -1567,13 +1616,14 @@ SR_ITCM static void natLit(const NatGrp *g, unsigned gi, unsigned cull)
                 } else ok = 1;
                 if (trans) {
                     if (inBegin) { xEnd(); inBegin = 0; }
-                    glPolyFmt(POLY_ALPHA(16) | cull | POLY_ID(1 + (s_polyId++ % 62)));
+                    glPolyFmt(POLY_ALPHA(16) | cull | POLY_ID(1 + (s_polyId++ % 62)) | lbits);
                 }
                 if (!inBegin) { xBegin(nv == 4 ? GL_QUADS : GL_TRIANGLES); inBegin = 1; }
                 for (k = 0; k < nv; k++) {
                     unsigned j = nv == 4 ? order4[k] : k;
                     const int16_t *v = g->vtx + (nn[j] >> 16) * 4;
-                    colourT(ncGet(g, gi, nn[j] & 0xFFFF)->litw, ok, mode);
+                    if (hw && !(mode & 1)) { if (!g_dsDry) GFX_NORMAL = nrmWord(g->nrm + (nn[j] & 0xFFFF) * 4); }
+                    else colourT(ncGet(g, gi, nn[j] & 0xFFFF)->litw, ok, mode);
                     if (ok) xTex(((uv[j] & 0xFF) - s_uvOu) << s_uvSh, (((uv[j] >> 8) & 0xFF) - s_uvOv) << s_uvSh);
                     xVtx(v[0], v[1], v[2]);
                 }
@@ -1618,6 +1668,7 @@ SR_ITCM static void natDraw(int cx, int cy)
         unsigned stride = ilen + 1, nv = (mode & 8) ? 4 : 3, i, k, inBegin = 0, cull;
         int texd = (mode & 4) != 0, gour = (mode & 0x10) != 0, trans = (mode & 2) != 0;
         m4x3 mv;
+        int hw;
         if (s_natPolys >= s_natCap) break;
         s_fpl = 0;
         if (g_dsDry < 3 && planeGroup(g) == 2) continue;
@@ -1626,13 +1677,14 @@ SR_ITCM static void natDraw(int cx, int cy)
         mv.m[3] = g->r[1] * 16; mv.m[4] = g->r[4] * 16; mv.m[5] = g->r[7] * 16;
         mv.m[6] = g->r[2] * 16; mv.m[7] = g->r[5] * 16; mv.m[8] = g->r[8] * 16;
         mv.m[9] = g->t[0] * 16; mv.m[10] = g->t[1] * 16; mv.m[11] = g->t[2] * 16;
-        glLoadMatrix4x3(&mv);
+        if (g->kind && g_dsHwLit && !g_dsNoLit && !g_dsDry) hw = 1; else { hw = 0; glLoadMatrix4x3(&mv); }
+        if (hw) hwLightSetup(g, &mv);
         cull = (flag & 2) ? POLY_CULL_NONE : g_dsNatCull == 0 ? POLY_CULL_FRONT : g_dsNatCull == 1 ? POLY_CULL_BACK : POLY_CULL_NONE;
         if (g->kind) {
             unsigned t0, p0 = s_natPolys;
             if (g_dsNoLit) continue;
             t0 = dsProfNow();
-            natLit(g, gi, cull);
+            natLit(g, gi, cull, hw);
             g_prof[10] += dsProfNow() - t0;
             g_litSt[0]++; g_litSt[1] += s_natPolys - p0;
             lastKey = ~0u;
