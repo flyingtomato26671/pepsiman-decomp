@@ -740,7 +740,7 @@ void dsGxDrawOt(const uint32_t *org, unsigned n)
         LINE(15, "soft unlit g%u p%u", g_gsCnt[4], g_gsCnt[5]);
         LINE(16, "tex hit %u pg %u pal %u", g_texSt[0], g_texSt[1], g_texSt[9]);
         LINE(17, "full %u budget %u nopal %u", g_texSt[2], g_texSt[3], g_texSt[4]);
-        LINE(18, "evict %u inval %u", g_texSt[5], g_texSt[6]);
+        LINE(18, "evict %u inval %u x320 %u", g_texSt[5], g_texSt[6], g_texSt[8]);
         LINE(19, "rect %u whole %u d>2 %u", g_texSt[10], g_texSt[11], g_texSt[7]);
 #undef LINE
         for (i = 0; i < 12; i++) g_texSt[i] = 0;
