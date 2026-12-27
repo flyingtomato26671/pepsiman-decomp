@@ -339,6 +339,7 @@ static int stealRun(int ns)
     return best;
 }
 
+static int s_bPg = -1, s_bPl = -1; /* the page and palette entries of the last successful bind */
 static int s_texMiss; /* set when the call had to convert a page */
 static unsigned s_texT0;
 static int bindTexImpl(unsigned tpage, unsigned clut, unsigned rect);
@@ -442,17 +443,16 @@ static int bindTexImpl(unsigned tpage, unsigned clut, unsigned rect)
     unsigned units, wl = RWL(rect), hl = RHL(rect), half = (rect >> 10) & 1, tw = (1u << wl) >> half, th = (1u << hl) >> half;
     const uint16_t *cp;
     static unsigned lastKey = ~0u, lastClut, lastRect;
-    static int lastPg, lastPl;
     uint16_t pc[256];
     uint8_t map[256];
     if (depth > 2) { g_texSt[7]++; return 0; }
     if (depth == 2) return bindDirect(key);
-    if (key == lastKey && clut == lastClut && rect == lastRect && s_pg[lastPg].state == 1 && s_pl[lastPl].state == 1 &&
-        s_pg[lastPg].tp == key && s_pg[lastPg].rect == rect && s_pl[lastPl].clut == clut &&
-        s_pg[lastPg].var == (s_pl[lastPl].ident ? VAR_SHARED : s_pl[lastPl].canon)) {
-        s_pg[lastPg].last = s_pl[lastPl].last = s_frameNo;
+    if (key == lastKey && clut == lastClut && rect == lastRect && s_pg[s_bPg].state == 1 && s_pl[s_bPl].state == 1 &&
+        s_pg[s_bPg].tp == key && s_pg[s_bPg].rect == rect && s_pl[s_bPl].clut == clut &&
+        s_pg[s_bPg].var == (s_pl[s_bPl].ident ? VAR_SHARED : s_pl[s_bPl].canon)) {
+        s_pg[s_bPg].last = s_pl[s_bPl].last = s_frameNo;
         g_texSt[0]++;
-        texUse(lastPg, lastPl);
+        texUse(s_bPg, s_bPl);
         return 1;
     }
     px = (key & 15) * 64;
@@ -524,7 +524,7 @@ static int bindTexImpl(unsigned tpage, unsigned clut, unsigned rect)
     if (pg >= 0) {
         s_pg[pg].last = s_frameNo;
         g_texSt[0]++;
-        lastKey = key; lastClut = clut; lastPg = pg; lastPl = pl; lastRect = rect;
+        lastKey = key; lastClut = clut; s_bPg = pg; s_bPl = pl; lastRect = rect;
         texUse(pg, pl);
         return 1;
     }
@@ -595,7 +595,7 @@ static int bindTexImpl(unsigned tpage, unsigned clut, unsigned rect)
         s_pg[ent].units = (uint16_t)units; s_pg[ent].slot = (uint16_t)slot; s_pg[ent].last = s_frameNo;
         pgAdd(ent);
         g_texSt[1]++;
-        lastKey = key; lastClut = clut; lastPg = ent; lastPl = pl; lastRect = rect;
+        lastKey = key; lastClut = clut; s_bPg = ent; s_bPl = pl; lastRect = rect;
         texUse(ent, pl);
         return 1;
     }
@@ -652,7 +652,7 @@ static inline void colourT(uint32_t w, int tex, unsigned code)
  * ID so they blend over each other, and keep submission order (GL_TRANS_MANUALSORT). */
 static void polyBegin(unsigned code, int quad)
 {
-    unsigned alpha = (code & 2) ? 16 : 30;
+    unsigned alpha = (code & 2) ? 16 : s_z < 0 ? 31 : 30; /* the backdrop is opaque: far behind the world, nothing to blend with */
     unsigned id = 1 + (s_polyId++ % 62);
     glPolyFmt(POLY_ALPHA(alpha) | POLY_CULL_NONE | POLY_ID(id));
     glBegin(quad ? GL_QUADS : GL_TRIANGLES);
@@ -1142,7 +1142,7 @@ static inline const NCache *ncGet(const NatGrp *g, unsigned gi, unsigned idx)
  * no corner is read, no colour or coordinate worked out. The lists live in a pool taken from the heap at start; when it is full
  * they are all dropped and made again as the groups are drawn. ---- */
 #define BK_MAXN 640
-typedef struct { uint16_t tp, clut, rect, nu; uint32_t u0; } BRun;                      /* rect 0xFFFF: untextured */
+typedef struct { uint16_t tp, clut, rect, nu, pg, pl; uint32_t u0; } BRun;                      /* rect 0xFFFF: untextured */
 typedef struct { uint32_t off; uint16_t pl[4]; uint8_t nw, nq, pad[2]; } BUnit;          /* the polygons' plane numbers, for the culling test */
 typedef struct { uint32_t key; uint16_t idx; uint8_t umin, umax, vmin, vmax; } BInfo;
 typedef struct { const int16_t *p; uint32_t uv, col; } BV;
@@ -1150,7 +1150,7 @@ static uint32_t *s_bkW;
 static BUnit *s_bkU;
 static BRun *s_bkR;
 static unsigned s_bkWcap, s_bkUcap, s_bkRcap, s_bakeBudget;
-int g_dsBake = 1; /* L+R+Y */
+int g_dsBake = 0; /* L+R+Y: the lists were not faster than the per-polygon path on a first test */
 unsigned g_bkSt[5]; /* groups drawn from lists, units, strips, groups baked, pool KB */
 static BInfo s_bi[BK_MAXN];
 static uint8_t s_bkUsed[BK_MAXN];
@@ -1163,7 +1163,7 @@ static void bkInit(void)
     if (tried) return;
     tried = 1;
     for (kb = 320; kb >= 64; kb -= 64) {
-        unsigned bytes = kb * 1024, W = bytes / 67 * 12; /* words 4 B, units W / 12 x 16 B, runs W / 48 x 12 B */
+        unsigned bytes = kb * 1024, W = bytes / 17 * 3; /* words 4 B, units W / 12 x 16 B, runs W / 48 x 16 B */
         uint8_t *blk = (uint8_t *)malloc(bytes), *probe;
         if (!blk) continue;
         probe = (uint8_t *)malloc(65536); /* the rest of the program keeps a little heap */
@@ -1306,7 +1306,7 @@ __attribute__((noinline)) static int bakeBuild(const NatGrp *g, PSet *ps)
             while (i1 < n && s_bi[i1].key == key) i1++;
             rect = texd ? RECT_WHOLE : 0xFFFFu;
         }
-        run->tp = (uint16_t)tpg; run->clut = (uint16_t)(key & 0xFFFF); run->rect = (uint16_t)rect; run->nu = 0; run->u0 = s_bkUn;
+        run->pg = 0xFFFF; run->pl = 0xFFFF; run->tp = (uint16_t)tpg; run->clut = (uint16_t)(key & 0xFFFF); run->rect = (uint16_t)rect; run->nu = 0; run->u0 = s_bkUn;
         for (p = i0; p < i1; p++) {
             const uint32_t *w;
             BV pv[4], sv[10];
@@ -1394,16 +1394,39 @@ static void emitFlat(const NatGrp *g, unsigned i)
     s_natPolys++;
 }
 
+/* a run binds through the page and palette entries it found last time, checked, before the full lookup */
+static inline int bindRun(BRun *rn)
+{
+    unsigned pg = rn->pg, pl = rn->pl;
+    if (pg < NPG) {
+        const PgEnt *e = &s_pg[pg];
+        const PlEnt *l = &s_pl[pl];
+        if (e->state == 1 && e->tp == (rn->tp & 0x19Fu) && e->rect == rn->rect && l->state == 1 && l->clut == rn->clut &&
+            e->var == (l->ident ? VAR_SHARED : l->canon)) {
+            s_pg[pg].last = s_pl[pl].last = s_frameNo;
+            g_texSt[0]++;
+            texUse((int)pg, (int)pl);
+            return 1;
+        }
+    }
+    {
+        int ok = bindTexRect(rn->tp, rn->clut, rn->rect);
+        if (ok && ((rn->tp >> 7) & 3) < 2 && s_bPg >= 0 && s_bPl >= 0) { rn->pg = (uint16_t)s_bPg; rn->pl = (uint16_t)s_bPl; }
+        else rn->pg = 0xFFFF;
+        return ok;
+    }
+}
+
 SR_ITCM static void drawBaked(const NatGrp *g, const PSet *ps)
 {
     unsigned r, nr = ps->bkNRuns;
     g_bkSt[0]++;
     for (r = 0; r < nr; r++) {
-        const BRun *rn = &s_bkR[ps->bkRun + r];
+        BRun *rn = &s_bkR[ps->bkRun + r];
         const BUnit *u = &s_bkU[rn->u0], *ue = u + rn->nu;
         int ok = 1;
         if (rn->rect != 0xFFFFu) {
-            if (g_dsDry < 2) ok = bindTexRect(rn->tp, rn->clut, rn->rect);
+            if (g_dsDry < 2) ok = bindRun(rn);
         } else if (g_dsDry < 2) texOff();
         if (!ok) texOff();
         for (; u < ue; u++) {
