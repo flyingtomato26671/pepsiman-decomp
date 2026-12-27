@@ -7,6 +7,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <stdlib.h>
 #include "ds_port.h"
 
 volatile unsigned g_dsStage, g_dsStageArg[4]; /* last place reached, shown by the vblank handler */
@@ -142,7 +143,7 @@ static void loadImageImpl(int x, int y, int w, int h, const uint16_t *src)
 #define RWL(r) ((((r) >> 6) & 3) + 5)
 #define RHL(r) ((((r) >> 8) & 3) + 5)
 typedef struct { uint16_t tp, var, rect, units, slot; uint8_t state, depth; unsigned last; } PgEnt; /* state 0 free, 1 resident, 2 did not fit this frame */
-typedef struct { uint16_t clut; uint8_t state, depth, ident; int16_t idx; unsigned last; } PlEnt;
+typedef struct { uint16_t clut, canon; uint8_t state, depth, ident; int16_t idx; unsigned last, h1, h2; } PlEnt; /* canon: the first CLUT position with these colours; its palette slot is shared */
 static PgEnt s_pg[NPG];
 static PlEnt s_pl[NPL];
 static uint32_t s_pgWord[NPG], s_plWord[NPL];
@@ -158,6 +159,7 @@ static int s_curPg = -1, s_curPl = -1, s_curTex = -1; /* s_curTex: -2 = texturin
 static unsigned s_frameNo, s_budget;
 unsigned g_texSt[12]; /* hit, pages converted, no room, over budget, no CLUT, evicted, invalidated, depth>1, page x<320, palettes made, rect binds, whole binds */
 static uint16_t s_pageBuf[256 * 256 / 2];
+extern unsigned g_bkSt[5];
 
 static inline unsigned pgHash(unsigned tp, unsigned var, unsigned rect)
 {
@@ -206,12 +208,16 @@ static void palEvict(int i)
     PlEnt *p = &s_pl[i];
     int k;
     if (p->state != 1) return;
-    if (p->depth) s_pal8Own[p->idx] = 0; else s_pal4Own[p->idx] = 0;
+    if (p->depth) s_pal8Own[p->idx]--; else s_pal4Own[p->idx]--; /* the slot is released with its last user */
     p->state = 0;
     if (s_plIdx[p->clut & 32767] == i) s_plIdx[p->clut & 32767] = 0xFF;
     if (s_curPl == i) s_curPl = -1;
-    for (k = 0; k < NPG; k++) /* pages remapped for this CLUT go with it */
-        if (s_pg[k].state == 1 && s_pg[k].var == p->clut) texEvict(k);
+    if (p->canon == p->clut) {
+        for (k = 0; k < NPG; k++) /* pages remapped for this CLUT go with it */
+            if (s_pg[k].state == 1 && s_pg[k].var == p->clut) texEvict(k);
+        for (k = 0; k < NPL; k++) /* and the CLUTs that shared its colours */
+            if (k != i && s_pl[k].state == 1 && s_pl[k].canon == p->clut) palEvict(k);
+    }
 }
 
 static void texInvalidate(int x, int y, int w, int h)
@@ -443,7 +449,7 @@ static int bindTexImpl(unsigned tpage, unsigned clut, unsigned rect)
     if (depth == 2) return bindDirect(key);
     if (key == lastKey && clut == lastClut && rect == lastRect && s_pg[lastPg].state == 1 && s_pl[lastPl].state == 1 &&
         s_pg[lastPg].tp == key && s_pg[lastPg].rect == rect && s_pl[lastPl].clut == clut &&
-        s_pg[lastPg].var == (s_pl[lastPl].ident ? VAR_SHARED : clut)) {
+        s_pg[lastPg].var == (s_pl[lastPl].ident ? VAR_SHARED : s_pl[lastPl].canon)) {
         s_pg[lastPg].last = s_pl[lastPl].last = s_frameNo;
         g_texSt[0]++;
         texUse(lastPg, lastPl);
@@ -467,28 +473,45 @@ static int bindTexImpl(unsigned tpage, unsigned clut, unsigned rect)
         uint16_t *dst;
         cp = shAt((clut & 63) * 16, clut >> 6);
         if (!cp || (clut & 63) * 16 + n > 1024) { g_texSt[4]++; return 0; }
-        for (;;) {
-            const uint8_t *own = depth ? s_pal8Own : s_pal4Own;
-            int cnt = depth ? NPAL8 : NPAL4;
-            if (pl < 0) for (i = 0; i < NPL; i++) if (!s_pl[i].state) { pl = i; break; }
-            if (idx < 0) for (i = 0; i < cnt; i++) if (!own[i]) { idx = i; break; }
-            if (pl >= 0 && idx >= 0) break;
-            if (!palEvictOldest()) return 0;
+        {
+            unsigned h1 = 0, h2 = 2166136261u, q;
+            int m = -1;
+            for (q = 0; q < (unsigned)n; q++) { unsigned v = cp[q] & 0x7FFF; h1 = h1 * 31 + v; h2 = (h2 ^ v) * 16777619u; }
+            for (i = 0; i < NPL; i++)
+                if (s_pl[i].state == 1 && s_pl[i].depth == depth && s_pl[i].h1 == h1 && s_pl[i].h2 == h2) { m = i; break; } /* the same colours elsewhere: share that slot */
+            for (;;) {
+                uint8_t *own = depth ? s_pal8Own : s_pal4Own;
+                int cnt = depth ? NPAL8 : NPAL4;
+                if (pl < 0) for (i = 0; i < NPL; i++) if (!s_pl[i].state) { pl = i; break; }
+                if (m >= 0 && !(s_pl[m].state == 1 && s_pl[m].h1 == h1 && s_pl[m].h2 == h2)) m = -1; /* evicted meanwhile */
+                if (m < 0 && idx < 0) for (i = 0; i < cnt; i++) if (!own[i]) { idx = i; break; }
+                if (pl >= 0 && (m >= 0 || idx >= 0)) break;
+                if (!palEvictOldest()) return 0;
+            }
+            if (m >= 0) {
+                s_pl[pl].ident = s_pl[m].ident; s_pl[pl].canon = s_pl[m].canon; s_pl[pl].idx = s_pl[m].idx;
+                s_plWord[pl] = s_plWord[m];
+                if (depth) s_pal8Own[s_pl[m].idx]++; else s_pal4Own[s_pl[m].idx]++;
+            } else {
+                s_pl[pl].ident = (uint8_t)buildPal(cp, n, pc, map);
+                s_pl[pl].canon = (uint16_t)clut;
+                poff = depth ? 4096u + idx * 512u : idx * 32u;
+                vramBanks(0, -1);
+                dst = (uint16_t *)((uint8_t *)VRAM_E + poff);
+                for (w = 0; w < (unsigned)n; w++) dst[w] = pc[w];
+                vramBanks(0, 1);
+                if (depth) s_pal8Own[idx] = 1; else s_pal4Own[idx] = 1;
+                s_pl[pl].idx = idx;
+                s_plWord[pl] = poff >> 4;
+                g_texSt[9]++;
+            }
+            s_pl[pl].h1 = h1; s_pl[pl].h2 = h2;
         }
-        s_pl[pl].ident = (uint8_t)buildPal(cp, n, pc, map);
-        poff = depth ? 4096u + idx * 512u : idx * 32u;
-        vramBanks(0, -1);
-        dst = (uint16_t *)((uint8_t *)VRAM_E + poff);
-        for (w = 0; w < (unsigned)n; w++) dst[w] = pc[w];
-        vramBanks(0, 1);
-        if (depth) s_pal8Own[idx] = 1; else s_pal4Own[idx] = 1;
-        s_pl[pl].clut = clut; s_pl[pl].depth = depth; s_pl[pl].idx = idx; s_pl[pl].state = 1;
-        s_plWord[pl] = poff >> 4;
+        s_pl[pl].clut = clut; s_pl[pl].depth = depth; s_pl[pl].state = 1;
         s_plIdx[clut & 32767] = (uint8_t)pl;
-        g_texSt[9]++;
     }
     s_pl[pl].last = s_frameNo;
-    var = s_pl[pl].ident ? VAR_SHARED : (int)clut;
+    var = s_pl[pl].ident ? VAR_SHARED : (int)s_pl[pl].canon;
 
     /* the rectangle */
     i = pgFind(key, (unsigned)var & 0xFFFF, rect);
@@ -736,6 +759,8 @@ void dsGxDrawOt(const uint32_t *org, unsigned n)
         LINE(21, "nat %u ms dry %d", (g_prof[8] - lastP[8]) / 33513, g_dsDry);
         LINE(22, "sky n%u %06x %06x y%d", s_skyN, s_skyC0, s_skyC3, (int)(int16_t)s_skyY);
         s_skyN = 0;
+        LINE(23, "bake%d g%u u%u s%u %uK", g_dsBake, g_bkSt[0], g_bkSt[1], g_bkSt[2], g_bkSt[4]);
+        g_bkSt[0] = g_bkSt[1] = g_bkSt[2] = 0;
         LINE(20, "cnt %u 2D %u nat %u flush %u", (g_prof[6] - lastP[6]) / 33513, (g_prof[7] - lastP[7]) / 33513, (g_prof[8] - lastP[8]) / 33513, (g_prof[9] - lastP[9]) / 33513);
         LINE(13, "nat g%u p%u 2d %u C=%d N=%d", g_dsNatStat[0], g_dsNatStat[1], g_dsNatStat[2], g_dsNatCull, g_dsNatOn);
         LINE(8, "cpu culled %u of %u", g_dsNatStat[4], g_dsNatStat[5]);
@@ -908,12 +933,13 @@ SR_ITCM static int natKeep(const NatGrp *g, unsigned gi, const unsigned *vn, uns
  * object space the test is one dot product and the corners are not read for a culled face. Built once per group
  * (keyed by the primitive array, validated by a checksum, dropped when the disc is read again). ---- */
 typedef struct { int16_t n[3]; int16_t pad; int32_t d; } Plane;
-typedef struct { const uint32_t *prim; const int16_t *vtx; uint32_t hdr, n, chk, vf; int32_t off, cx, cy, cz, rad; } PSet;
+typedef struct { const uint32_t *prim; const int16_t *vtx; uint32_t hdr, n, chk, vf; int32_t off, cx, cy, cz, rad; uint32_t bkRun; uint16_t bkNRuns; uint8_t bkState; } PSet; /* bkState: 0 not baked, 1 baked, 2 not bakeable */
 #define PL_POOL 4096
 #define PS_N 512
 static Plane s_planes[PL_POOL];
 static PSet s_ps[PS_N];
 static unsigned s_plUsed, s_psGen;
+static unsigned s_bkWn, s_bkUn, s_bkRn; /* baked-list pool use (below) */
 unsigned g_dsPlaneGen;
 static const Plane *s_fpl;       /* planes of the group being drawn, or 0: the per-corner filter */
 static int s_pe[3], s_psgn, s_pmode; /* eye in object space, sign of the rotation's determinant, 0 cull front / 1 cull back / 2 none */
@@ -948,6 +974,7 @@ static void psWipe(void)
     unsigned i;
     for (i = 0; i < PS_N; i++) s_ps[i].prim = 0;
     s_plUsed = 0;
+    s_bkWn = s_bkUn = s_bkRn = 0; /* the lists belonged to those groups */
 }
 
 static void psBuild(const NatGrp *g, PSet *e)
@@ -984,7 +1011,7 @@ static void psBuild(const NatGrp *g, PSet *e)
     e->rad = ((mx[0] - mn[0]) + (mx[1] - mn[1]) + (mx[2] - mn[2])) / 2 + 2;
 }
 
-SR_ITCM static const PSet *psGet(const NatGrp *g)
+SR_ITCM static PSet *psGet(const NatGrp *g)
 {
     uint32_t chk;
     unsigned h = (((uintptr_t)g->prim >> 3) * 2654435761u) >> 23, p;
@@ -1006,9 +1033,9 @@ SR_ITCM static const PSet *psGet(const NatGrp *g)
     }
     chk = psChk(g);
     if (!slot) slot = &s_ps[h & (PS_N - 1)];
-    if (g->n > PL_POOL) { slot->prim = g->prim; slot->vtx = g->vtx; slot->hdr = g->hdr; slot->n = g->n; slot->chk = chk; slot->vf = s_frameNo; slot->off = -1; return slot; }
+    if (g->n > PL_POOL) { slot->prim = g->prim; slot->vtx = g->vtx; slot->hdr = g->hdr; slot->n = g->n; slot->chk = chk; slot->vf = s_frameNo; slot->off = -1; slot->bkState = 2; return slot; }
     if (s_plUsed + g->n > PL_POOL) { psWipe(); slot = &s_ps[h & (PS_N - 1)]; }
-    slot->prim = g->prim; slot->vtx = g->vtx; slot->hdr = g->hdr; slot->n = g->n; slot->chk = chk; slot->vf = s_frameNo;
+    slot->prim = g->prim; slot->vtx = g->vtx; slot->hdr = g->hdr; slot->n = g->n; slot->chk = chk; slot->vf = s_frameNo; slot->bkState = 0;
     slot->off = (int32_t)s_plUsed;
     s_plUsed += g->n;
     psBuild(g, slot);
@@ -1016,9 +1043,10 @@ SR_ITCM static const PSet *psGet(const NatGrp *g)
 }
 
 /* 0: planes not usable (per-corner filter), 1: planes set up, 2: the whole group is out of view */
+static PSet *s_curPs;
 SR_ITCM static int planeGroup(const NatGrp *g)
 {
-    const PSet *ps;
+    PSet *ps;
     int i, H = g->h, ccx, ccy, ccz, rad, tx = g->t[0], ty = g->t[1], tz = g->t[2];
     long long det, L;
     s_fpl = 0;
@@ -1052,6 +1080,7 @@ SR_ITCM static int planeGroup(const NatGrp *g)
     s_pmarg = 128 * L + 4096;
     s_pmode = ((g->hdr >> 16) & 2) ? 2 : g_dsNatCull == 0 ? 0 : g_dsNatCull == 1 ? 1 : 2;
     s_fpl = &s_planes[ps->off];
+    s_curPs = ps;
     return 1;
 }
 
@@ -1103,6 +1132,303 @@ static inline const NCache *ncGet(const NatGrp *g, unsigned gi, unsigned idx)
         e->tag = tag; e->gen = s_frameNo;
     }
     return e;
+}
+
+
+/* ---- Baked display lists. An unlit, opaque group is turned once into packed GX command lists: its polygons are sorted by
+ * texture (a run per page / CLUT and the smallest rectangle holding the run's coordinates), neighbouring quads that share an
+ * edge (and the same colours and coordinates along it) become one quad strip, and every polygon or strip is a ready list of
+ * colour / texture / vertex commands. Drawing a frame is then the plane test of each unit and a copy of its words to the FIFO:
+ * no corner is read, no colour or coordinate worked out. The lists live in a pool taken from the heap at start; when it is full
+ * they are all dropped and made again as the groups are drawn. ---- */
+#define BK_MAXN 640
+typedef struct { uint16_t tp, clut, rect, nu; uint32_t u0; } BRun;                      /* rect 0xFFFF: untextured */
+typedef struct { uint32_t off; uint16_t pl[4]; uint8_t nw, nq, pad[2]; } BUnit;          /* the polygons' plane numbers, for the culling test */
+typedef struct { uint32_t key; uint16_t idx; uint8_t umin, umax, vmin, vmax; } BInfo;
+typedef struct { const int16_t *p; uint32_t uv, col; } BV;
+static uint32_t *s_bkW;
+static BUnit *s_bkU;
+static BRun *s_bkR;
+static unsigned s_bkWcap, s_bkUcap, s_bkRcap, s_bakeBudget;
+int g_dsBake = 1; /* L+R+Y */
+unsigned g_bkSt[5]; /* groups drawn from lists, units, strips, groups baked, pool KB */
+static BInfo s_bi[BK_MAXN];
+static uint8_t s_bkUsed[BK_MAXN];
+#define BAKE_PER_FRAME 700
+
+static void bkInit(void)
+{
+    static int tried;
+    unsigned kb;
+    if (tried) return;
+    tried = 1;
+    for (kb = 320; kb >= 64; kb -= 64) {
+        unsigned bytes = kb * 1024, W = bytes / 67 * 12; /* words 4 B, units W / 12 x 16 B, runs W / 48 x 12 B */
+        uint8_t *blk = (uint8_t *)malloc(bytes), *probe;
+        if (!blk) continue;
+        probe = (uint8_t *)malloc(65536); /* the rest of the program keeps a little heap */
+        if (!probe) { free(blk); continue; }
+        free(probe);
+        s_bkWcap = W; s_bkUcap = W / 12; s_bkRcap = W / 48;
+        s_bkW = (uint32_t *)blk;
+        s_bkU = (BUnit *)(blk + 4 * W);
+        s_bkR = (BRun *)(blk + 4 * W + 16 * s_bkUcap);
+        g_bkSt[4] = kb;
+        return;
+    }
+}
+
+static void bkWipe(void)
+{
+    unsigned i;
+    s_bkWn = s_bkUn = s_bkRn = 0;
+    for (i = 0; i < PS_N; i++) if (s_ps[i].bkState == 1) s_ps[i].bkState = 0;
+}
+
+static inline uint32_t bakeCol(uint32_t w, int tex, unsigned code)
+{
+    unsigned r = w & 0xFF, g = (w >> 8) & 0xFF, b = (w >> 16) & 0xFF;
+    if (!tex) return RGB15(r >> 3, g >> 3, b >> 3);
+    if (code & 1) return RGB15(31, 31, 31);
+    r >>= 2; g >>= 2; b >>= 2;
+    return RGB15(r > 31 ? 31 : r, g > 31 ? 31 : g, b > 31 ? 31 : b);
+}
+
+static int bkCmp(const void *a, const void *b)
+{
+    const BInfo *x = (const BInfo *)a, *y = (const BInfo *)b;
+    if (x->key != y->key) return x->key < y->key ? -1 : 1;
+    return (int)x->idx - (int)y->idx;
+}
+
+static inline int bkWl(unsigned lo, unsigned hi)
+{
+    int l = 6;
+    while (l < 8 && (lo >> l) != (hi >> l)) l++;
+    return l;
+}
+
+static void bkVert(BV *o, const NatGrp *g, const uint32_t *w, unsigned nv, unsigned j, int texd, int gour, unsigned ou, unsigned ov, unsigned sh)
+{
+    unsigned mode = g->hdr >> 24, idx = 1 + (texd ? nv : 0);
+    const uint32_t *col = w + idx, *vi;
+    unsigned vn;
+    idx += gour ? nv : 1;
+    vi = w + idx;
+    vn = (vi[j >> 1] >> ((j & 1) * 16)) & 0xFFFF;
+    o->p = g->vtx + vn * 4;
+    o->col = bakeCol(gour ? col[j] : col[0], texd, mode);
+    o->uv = 0;
+    if (texd) {
+        unsigned u = w[1 + j] & 0xFF, v = (w[1 + j] >> 8) & 0xFF;
+        o->uv = ((((v - ov) << sh) & 0xFFFF) << 16) | (((u - ou) << sh) & 0xFFFF);
+    }
+}
+
+static inline int bvEq(const BV *a, const BV *b, int tex)
+{
+    return a->p[0] == b->p[0] && a->p[1] == b->p[1] && a->p[2] == b->p[2] && a->col == b->col && (!tex || a->uv == b->uv);
+}
+
+/* packs the commands of one unit as a display list: command words (four a word) each followed by its parameters */
+__attribute__((noinline)) static unsigned bkEmit(uint32_t *out, unsigned type, const BV *v, unsigned nvert, int tex)
+{
+    uint8_t cmd[40], np[40];
+    uint32_t par[80];
+    unsigned nc = 0, pc = 0, k, o = 0, c = 0, q = 0;
+    cmd[nc] = 0x40; np[nc++] = 1; par[pc++] = type;
+    for (k = 0; k < nvert; k++) {
+        cmd[nc] = 0x20; np[nc++] = 1; par[pc++] = v[k].col;
+        if (tex) { cmd[nc] = 0x22; np[nc++] = 1; par[pc++] = v[k].uv; }
+        cmd[nc] = 0x23; np[nc++] = 2;
+        par[pc++] = ((uint32_t)(uint16_t)v[k].p[1] << 16) | (uint16_t)v[k].p[0];
+        par[pc++] = (uint16_t)v[k].p[2];
+    }
+    cmd[nc] = 0x41; np[nc++] = 0;
+    while (c < nc) {
+        unsigned m = nc - c < 4 ? nc - c : 4, j, x;
+        uint32_t cw = 0;
+        for (j = 0; j < m; j++) cw |= (uint32_t)cmd[c + j] << (8 * j);
+        out[o++] = cw;
+        for (j = 0; j < m; j++) for (x = 0; x < np[c + j]; x++) out[o++] = par[q++];
+        c += m;
+    }
+    return o;
+}
+
+__attribute__((noinline)) static int bakeBuild(const NatGrp *g, PSet *ps)
+{
+    static const uint8_t cyc[4] = {0, 1, 3, 2};
+    unsigned mode = g->hdr >> 24, nv = (mode & 8) ? 4 : 3, stride = ((g->hdr >> 8) & 0xFF) + 1, n = g->n, i, j, r0, i0;
+    int texd = (mode & 4) != 0, gour = (mode & 0x10) != 0;
+    if (n > BK_MAXN) { ps->bkState = 2; return 0; }
+    if (s_bkWn + n * 24 > s_bkWcap || s_bkUn + n > s_bkUcap || s_bkRn + n > s_bkRcap) {
+        bkWipe();
+        if (n * 24 > s_bkWcap || n > s_bkUcap || n > s_bkRcap) { ps->bkState = 2; return 0; }
+    }
+    for (i = 0; i < n; i++) {
+        const uint32_t *w = g->prim + i * stride;
+        BInfo *b = &s_bi[i];
+        b->idx = (uint16_t)i;
+        b->key = texd ? ((w[2] >> 16) << 16) | (w[1] >> 16) : 0;
+        b->umin = b->vmin = 255; b->umax = b->vmax = 0;
+        if (texd)
+            for (j = 0; j < nv; j++) {
+                unsigned u = w[1 + j] & 0xFF, v = (w[1 + j] >> 8) & 0xFF;
+                if (u < b->umin) b->umin = (uint8_t)u;
+                if (u > b->umax) b->umax = (uint8_t)u;
+                if (v < b->vmin) b->vmin = (uint8_t)v;
+                if (v > b->vmax) b->vmax = (uint8_t)v;
+            }
+    }
+    qsort(s_bi, n, sizeof(BInfo), bkCmp);
+    memset(s_bkUsed, 0, n);
+    r0 = s_bkRn;
+    i0 = 0;
+    while (i0 < n) {
+        unsigned key = s_bi[i0].key, i1 = i0 + 1, p, tpg = key >> 16, depth = (tpg >> 7) & 3;
+        unsigned umin = s_bi[i0].umin, umax = s_bi[i0].umax, vmin = s_bi[i0].vmin, vmax = s_bi[i0].vmax, rect, ou = 0, ov = 0, sh = 4;
+        BRun *run = &s_bkR[s_bkRn++];
+        if (texd && depth < 2) {
+            while (i1 < n && s_bi[i1].key == key) {
+                unsigned a = umin < s_bi[i1].umin ? umin : s_bi[i1].umin, b = umax > s_bi[i1].umax ? umax : s_bi[i1].umax;
+                unsigned c = vmin < s_bi[i1].vmin ? vmin : s_bi[i1].vmin, d = vmax > s_bi[i1].vmax ? vmax : s_bi[i1].vmax;
+                if (bkWl(a, b) > 7 || bkWl(c, d) > 7) break; /* a run's rectangle stays within 128 x 128 texels */
+                umin = a; umax = b; vmin = c; vmax = d;
+                i1++;
+            }
+            {
+                int wl = bkWl(umin, umax), hl = bkWl(vmin, vmax);
+                rect = RECT((umin >> wl) << wl, (vmin >> hl) << hl, wl, hl) | RHALF;
+                ou = RX0(rect); ov = RY0(rect); sh = 3;
+            }
+        } else {
+            while (i1 < n && s_bi[i1].key == key) i1++;
+            rect = texd ? RECT_WHOLE : 0xFFFFu;
+        }
+        run->tp = (uint16_t)tpg; run->clut = (uint16_t)(key & 0xFFFF); run->rect = (uint16_t)rect; run->nu = 0; run->u0 = s_bkUn;
+        for (p = i0; p < i1; p++) {
+            const uint32_t *w;
+            BV pv[4], sv[10];
+            unsigned nq = 1, ns = 0, nw;
+            uint16_t pl[4] = {0, 0, 0, 0};
+            BUnit *u;
+            if (s_bkUsed[p]) continue;
+            s_bkUsed[p] = 1;
+            w = g->prim + s_bi[p].idx * stride;
+            for (j = 0; j < nv; j++) bkVert(&pv[j], g, w, nv, j, texd, gour, ou, ov, sh);
+            pl[0] = s_bi[p].idx;
+            u = &s_bkU[s_bkUn];
+            u->off = s_bkWn;
+            if (nv == 4) {
+                for (j = 0; j < 4; j++) sv[j] = pv[j];
+                ns = 4;
+                while (nq < 4) { /* the next quad of the run (within 16) that continues the strip along its last edge */
+                    unsigned q, found = 0;
+                    for (q = p + 1; q < i1 && q <= p + 16 && !found; q++) {
+                        BV qv[4];
+                        unsigned r;
+                        if (s_bkUsed[q]) continue;
+                        {
+                            const uint32_t *w2 = g->prim + s_bi[q].idx * stride;
+                            for (j = 0; j < 4; j++) bkVert(&qv[j], g, w2, nv, j, texd, gour, ou, ov, sh);
+                        }
+                        for (r = 0; r < 4; r++)
+                            if (bvEq(&qv[cyc[r]], &sv[ns - 2], texd) && bvEq(&qv[cyc[(r + 1) & 3]], &sv[ns - 1], texd)) {
+                                sv[ns] = qv[cyc[(r + 3) & 3]]; sv[ns + 1] = qv[cyc[(r + 2) & 3]];
+                                ns += 2;
+                                pl[nq++] = s_bi[q].idx;
+                                s_bkUsed[q] = 1;
+                                found = 1;
+                                break;
+                            }
+                    }
+                    if (!found) break;
+                }
+                if (nq > 1) nw = bkEmit(s_bkW + s_bkWn, 3, sv, ns, texd);
+                else {
+                    BV qd[4];
+                    qd[0] = pv[0]; qd[1] = pv[1]; qd[2] = pv[3]; qd[3] = pv[2];
+                    nw = bkEmit(s_bkW + s_bkWn, 1, qd, 4, texd);
+                }
+            } else nw = bkEmit(s_bkW + s_bkWn, 0, pv, 3, texd);
+            u->nw = (uint8_t)nw; u->nq = (uint8_t)nq;
+            for (j = 0; j < 4; j++) u->pl[j] = pl[j];
+            s_bkWn += nw; s_bkUn++; run->nu++;
+        }
+        i0 = i1;
+    }
+    ps->bkRun = r0; ps->bkNRuns = (uint16_t)(s_bkRn - r0); ps->bkState = 1;
+    g_bkSt[3]++;
+    return 1;
+}
+
+static int bakeEnsure(const NatGrp *g, PSet *ps)
+{
+    if (ps->bkState == 1) return 1;
+    if (ps->bkState == 2 || !s_bkW) return 0;
+    if (s_bakeBudget < g->n && s_bakeBudget != BAKE_PER_FRAME) return 0; /* later: a few groups a frame */
+    s_bakeBudget = s_bakeBudget > g->n ? s_bakeBudget - g->n : 0;
+    return bakeBuild(g, ps);
+}
+
+/* a polygon whose texture could not be bound: flat colour, drawn the ordinary way */
+static void emitFlat(const NatGrp *g, unsigned i)
+{
+    static const uint8_t order4[4] = {0, 1, 3, 2};
+    unsigned mode = g->hdr >> 24, nv = (mode & 8) ? 4 : 3, stride = ((g->hdr >> 8) & 0xFF) + 1, k, idx = 1;
+    int texd = (mode & 4) != 0, gour = (mode & 0x10) != 0;
+    const uint32_t *w = g->prim + i * stride, *col, *vi;
+    if (texd) idx += nv;
+    col = w + idx;
+    idx += gour ? nv : 1;
+    vi = w + idx;
+    xBegin(nv == 4 ? GL_QUADS : GL_TRIANGLES);
+    for (k = 0; k < nv; k++) {
+        unsigned j = nv == 4 ? order4[k] : k, vn = (vi[j >> 1] >> ((j & 1) * 16)) & 0xFFFF;
+        const int16_t *v = g->vtx + vn * 4;
+        colourT(gour ? col[j] : col[0], 0, mode);
+        xVtx(v[0], v[1], v[2]);
+    }
+    xEnd();
+    s_natPolys++;
+}
+
+SR_ITCM static void drawBaked(const NatGrp *g, const PSet *ps)
+{
+    unsigned r, nr = ps->bkNRuns;
+    g_bkSt[0]++;
+    for (r = 0; r < nr; r++) {
+        const BRun *rn = &s_bkR[ps->bkRun + r];
+        const BUnit *u = &s_bkU[rn->u0], *ue = u + rn->nu;
+        int ok = 1;
+        if (rn->rect != 0xFFFFu) {
+            if (g_dsDry < 2) ok = bindTexRect(rn->tp, rn->clut, rn->rect);
+        } else if (g_dsDry < 2) texOff();
+        if (!ok) texOff();
+        for (; u < ue; u++) {
+            unsigned nq = u->nq, k;
+            s_natSeen += nq;
+            if (s_pmode != 2) {
+                for (k = 0; k < nq; k++) if (!planeCull(&s_fpl[u->pl[k]])) break;
+                if (k == nq) { s_natCulled += nq; continue; }
+            }
+            if (s_natPolys >= s_natCap) return;
+            if (g_dsDry == 0) {
+                if (ok) {
+                    const uint32_t *src = s_bkW + u->off;
+                    unsigned nw = u->nw;
+                    volatile uint32_t *f = &GFX_FIFO;
+                    while (nw >= 4) { f[0] = src[0]; f[1] = src[1]; f[2] = src[2]; f[3] = src[3]; src += 4; nw -= 4; }
+                    while (nw--) *f = *src++;
+                    s_natPolys += nq;
+                    g_bkSt[1]++;
+                    if (nq > 1) g_bkSt[2]++;
+                } else
+                    for (k = 0; k < nq; k++) emitFlat(g, u->pl[k]);
+            } else s_natPolys += nq;
+        }
+    }
 }
 
 SR_ITCM static void natLit(const NatGrp *g, unsigned gi, unsigned cull)
@@ -1203,6 +1529,7 @@ SR_ITCM static void natDraw(int cx, int cy)
         if (g->kind) { natLit(g, gi, cull); lastKey = ~0u; continue; }
         if (!texd) { texOff(); lastKey = ~0u; }
         if (!trans) glPolyFmt(POLY_ALPHA(31) | cull | POLY_ID(0));
+        if (!trans && g_dsBake && s_fpl && bakeEnsure(g, s_curPs)) { drawBaked(g, s_curPs); lastKey = ~0u; lastCell = -2; continue; }
         for (i = 0; i < g->n && s_natPolys < s_natCap; i++) {
             const uint32_t *w = g->prim + i * stride;
             const uint32_t *uv = w + 1, *col, *vi;
@@ -1406,6 +1733,8 @@ void dsGxDrawOtImpl(const uint32_t *org, unsigned n)
     STAGE(11);
     s_frameNo++;
     s_budget = BUDGET_UNITS;
+    s_bakeBudget = BAKE_PER_FRAME;
+    bkInit();
     s_curTex = -2; s_curPg = s_curPl = -1;
     s_tp = 0;
     t = dsProfNow();
