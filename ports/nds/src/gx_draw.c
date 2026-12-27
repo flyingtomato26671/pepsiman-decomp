@@ -779,7 +779,7 @@ static int natKeep(const NatGrp *g, unsigned gi, const unsigned *vn, unsigned nv
  * object space the test is one dot product and the corners are not read for a culled face. Built once per group
  * (keyed by the primitive array, validated by a checksum, dropped when the disc is read again). ---- */
 typedef struct { int16_t n[3]; int16_t pad; int32_t d; } Plane;
-typedef struct { const uint32_t *prim; const int16_t *vtx; uint32_t hdr, n, chk; int32_t off, cx, cy, cz, rad; } PSet;
+typedef struct { const uint32_t *prim; const int16_t *vtx; uint32_t hdr, n, chk, vf; int32_t off, cx, cy, cz, rad; } PSet;
 #define PL_POOL 4096
 #define PS_N 512
 static Plane s_planes[PL_POOL];
@@ -857,23 +857,29 @@ static void psBuild(const NatGrp *g, PSet *e)
 
 static const PSet *psGet(const NatGrp *g)
 {
-    uint32_t chk = psChk(g);
+    uint32_t chk;
     unsigned h = (((uintptr_t)g->prim >> 3) * 2654435761u) >> 23, p;
     PSet *slot = 0;
     if (s_psGen != g_dsPlaneGen) { s_psGen = g_dsPlaneGen; psWipe(); }
     for (p = 0; p < 4; p++) {
         PSet *e = &s_ps[(h + p) & (PS_N - 1)];
         if (e->prim == g->prim) {
-            if (e->vtx == g->vtx && e->hdr == g->hdr && e->n == g->n && e->chk == chk) return e;
+            if (e->vtx == g->vtx && e->hdr == g->hdr && e->n == g->n) {
+                /* the checksum reads the model's memory: once a second is enough (the disc read bumps the generation) */
+                if (s_frameNo - e->vf < 30u) return e;
+                chk = psChk(g);
+                if (e->chk == chk) { e->vf = s_frameNo; return e; }
+            }
             slot = e;
             break;
         }
         if (!e->prim && !slot) slot = e;
     }
+    chk = psChk(g);
     if (!slot) slot = &s_ps[h & (PS_N - 1)];
-    if (g->n > PL_POOL) { slot->prim = g->prim; slot->vtx = g->vtx; slot->hdr = g->hdr; slot->n = g->n; slot->chk = chk; slot->off = -1; return slot; }
+    if (g->n > PL_POOL) { slot->prim = g->prim; slot->vtx = g->vtx; slot->hdr = g->hdr; slot->n = g->n; slot->chk = chk; slot->vf = s_frameNo; slot->off = -1; return slot; }
     if (s_plUsed + g->n > PL_POOL) { psWipe(); slot = &s_ps[h & (PS_N - 1)]; }
-    slot->prim = g->prim; slot->vtx = g->vtx; slot->hdr = g->hdr; slot->n = g->n; slot->chk = chk;
+    slot->prim = g->prim; slot->vtx = g->vtx; slot->hdr = g->hdr; slot->n = g->n; slot->chk = chk; slot->vf = s_frameNo;
     slot->off = (int32_t)s_plUsed;
     s_plUsed += g->n;
     psBuild(g, slot);
