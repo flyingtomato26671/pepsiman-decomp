@@ -631,7 +631,7 @@ void dsGxDrawOt(const uint32_t *org, unsigned n)
  * {len 1 | link, 0xFE000000 | index} into the OT at the object's depth. The drawing walks the OT up
  * to the first marker (backdrops, 2D far), then draws every recorded group with the geometry engine
  * (depth buffer, culling, perspective-correct textures), then the rest of the OT (overlays). */
-#define NAT_MAX 576
+#define NAT_MAX 448
 typedef struct {
     int32_t r[9], t[3];
     const uint32_t *prim;
@@ -712,14 +712,14 @@ static unsigned s_natCulled, s_natSeen;
 /* Camera-space corners are worked out once per vertex (direct-mapped cache, tagged with the group and the
  * frame), not once per polygon: most vertices belong to four to six faces. */
 typedef struct { uint32_t tag, gen; int x, y, z; uint32_t code; } VCache;
-static VCache s_vc[1024];
+static VCache s_vc[256];
 #define VC_NEAR 1u   /* z <= 64 */
 #define VC_BEHIND 2u /* z <= 0 */
 #define VC_SIDES 0x3Cu /* left, right, top, bottom of a view a little wider than 320 x 240 */
 
 static inline const VCache *vcGet(const NatGrp *g, unsigned gi, unsigned idx)
 {
-    VCache *e = &s_vc[(idx + gi * 131u) & 1023];
+    VCache *e = &s_vc[(idx + gi * 131u) & 255];
     uint32_t tag = (gi << 16) | idx;
     if (e->tag != tag || e->gen != s_frameNo) {
         const int16_t *v = g->vtx + idx * 4;
@@ -780,7 +780,7 @@ static int natKeep(const NatGrp *g, unsigned gi, const unsigned *vn, unsigned nv
  * (keyed by the primitive array, validated by a checksum, dropped when the disc is read again). ---- */
 typedef struct { int16_t n[3]; int16_t pad; int32_t d; } Plane;
 typedef struct { const uint32_t *prim; const int16_t *vtx; uint32_t hdr, n, chk; int32_t off, cx, cy, cz, rad; } PSet;
-#define PL_POOL 6144
+#define PL_POOL 4096
 #define PS_N 512
 static Plane s_planes[PL_POOL];
 static PSet s_ps[PS_N];
@@ -955,10 +955,10 @@ static inline uint32_t litWord(const NatGrp *g, const int16_t *n)
 
 /* lighting and environment coordinates of a normal, once per normal */
 typedef struct { uint32_t tag, gen, litw; int16_t mx, my; } NCache;
-static NCache s_nc[1024];
+static NCache s_nc[512];
 static inline const NCache *ncGet(const NatGrp *g, unsigned gi, unsigned idx)
 {
-    NCache *e = &s_nc[(idx + gi * 131u) & 1023];
+    NCache *e = &s_nc[(idx + gi * 131u) & 511];
     uint32_t tag = (gi << 16) | idx;
     if (e->tag != tag || e->gen != s_frameNo) {
         const int16_t *nr = g->nrm + idx * 4;
