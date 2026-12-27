@@ -163,7 +163,7 @@ extern unsigned g_bkSt[5];
 unsigned g_litSt[2];        /* lit groups and polygons drawn this second */
 int g_dsNoLit;
 int g_dsFar = 6000;         /* groups wholly farther than this (camera z) are not drawn: L+R+left / right; the game's fog is fully closed at 8000 */
-static unsigned s_farCut;
+static unsigned s_farCut, s_plBuilt, s_plWipes;
 
 static inline unsigned pgHash(unsigned tp, unsigned var, unsigned rect)
 {
@@ -761,7 +761,8 @@ void dsGxDrawOt(const uint32_t *org, unsigned n)
         LINE(11, "wait %u load %u disc %u", waitm, loadm, discm);
         LINE(12, "logic %u ms", tot > used ? tot - used : 0);
         LINE(21, "nat %u lit %u ms dry %d", (g_prof[8] - lastP[8]) / 33513, (g_prof[10] - lastP[10]) / 33513, g_dsDry);
-        LINE(22, "sky n%u %06x %06x y%d", s_skyN, s_skyC0, s_skyC3, (int)(int16_t)s_skyY);
+        LINE(22, "build %u ms g%u wipe%u bk%u", (g_prof[11] - lastP[11]) / 33513, s_plBuilt, s_plWipes, g_bkSt[3]);
+        s_plBuilt = s_plWipes = 0; g_bkSt[3] = 0;
         s_skyN = 0;
         LINE(23, "far %d cut %u bake%d %uK", g_dsFar, s_farCut, g_dsBake, g_bkSt[4]);
         s_farCut = 0;
@@ -978,6 +979,7 @@ static uint32_t psChk(const NatGrp *g)
 static void psWipe(void)
 {
     unsigned i;
+    s_plWipes++;
     for (i = 0; i < PS_N; i++) s_ps[i].prim = 0;
     s_plUsed = 0;
     s_bkWn = s_bkUn = s_bkRn = 0; /* the lists belonged to those groups */
@@ -1044,7 +1046,12 @@ SR_ITCM static PSet *psGet(const NatGrp *g)
     slot->prim = g->prim; slot->vtx = g->vtx; slot->hdr = g->hdr; slot->n = g->n; slot->chk = chk; slot->vf = s_frameNo; slot->bkState = 0;
     slot->off = (int32_t)s_plUsed;
     s_plUsed += g->n;
-    psBuild(g, slot);
+    {
+        unsigned t0 = dsProfNow();
+        psBuild(g, slot);
+        g_prof[11] += dsProfNow() - t0;
+        s_plBuilt++;
+    }
     return slot;
 }
 
@@ -1379,7 +1386,12 @@ static int bakeEnsure(const NatGrp *g, PSet *ps)
     if (ps->bkState == 2 || !s_bkW) return 0;
     if (s_bakeBudget < g->n && s_bakeBudget != BAKE_PER_FRAME) return 0; /* later: a few groups a frame */
     s_bakeBudget = s_bakeBudget > g->n ? s_bakeBudget - g->n : 0;
-    return bakeBuild(g, ps);
+    {
+        unsigned t0 = dsProfNow();
+        int r = bakeBuild(g, ps);
+        g_prof[11] += dsProfNow() - t0;
+        return r;
+    }
 }
 
 /* a polygon whose texture could not be bound: flat colour, drawn the ordinary way */
