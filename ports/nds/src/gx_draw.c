@@ -247,6 +247,52 @@ static void vramBanks(int tex, int pal)
     if (pal) vramSetBankE(pal > 0 ? VRAM_E_TEX_PALETTE : VRAM_E_LCD);
 }
 
+/* Only the bank that is written leaves texturing (128 KB = 16 units): the rasteriser keeps reading the other three. */
+static void texBank(int unit, int on)
+{
+    switch (unit >> 4) {
+    case 0: vramSetBankA(on ? VRAM_A_TEXTURE : VRAM_A_LCD); break;
+    case 1: vramSetBankB(on ? VRAM_B_TEXTURE : VRAM_B_LCD); break;
+    case 2: vramSetBankC(on ? VRAM_C_TEXTURE : VRAM_C_LCD); break;
+    default: vramSetBankD(on ? VRAM_D_TEXTURE : VRAM_D_LCD); break;
+    }
+}
+
+/* A free page entry (or a stale did-not-fit one) */
+static int findEnt(void)
+{
+    int i;
+    for (i = 0; i < NPG; i++) if (!s_pg[i].state || (s_pg[i].state == 2 && s_pg[i].last != s_frameNo)) return i;
+    return -1;
+}
+
+/* No free run of ns units: free the aligned run whose newest page is the oldest (never one drawn in this frame) */
+static int stealRun(int ns)
+{
+    int i, k, best = -1;
+    unsigned bestNew = 0;
+    for (i = 0; i + ns <= NSLOT; i += ns) {
+        unsigned newest = 0;
+        int ok = 1;
+        for (k = 0; k < ns; k++) {
+            int o = s_slotOwn[i + k];
+            if (o) {
+                const PgEnt *e = &s_pg[o - 1];
+                if (e->last == s_frameNo) { ok = 0; break; }
+                if (e->last > newest) newest = e->last;
+            }
+        }
+        if (!ok) continue;
+        if (best < 0 || newest < bestNew) { best = i; bestNew = newest; if (!newest) break; }
+    }
+    if (best < 0) return -1;
+    for (k = 0; k < ns; k++) {
+        int o = s_slotOwn[best + k];
+        if (o) texEvict(o - 1);
+    }
+    return best;
+}
+
 static int s_texMiss; /* set when the call had to convert a page */
 static unsigned s_texT0;
 static int bindTexImpl(unsigned tpage, unsigned clut, int cell);
@@ -310,17 +356,15 @@ static int bindDirect(unsigned key)
     if (s_budget < 4) { g_texSt[3]++; return 0; }
     s_budget -= 4;
     s_texMiss = 1; s_texT0 = dsProfNow();
-    for (;;) {
-        if (ent < 0)
-            for (i = 0; i < NPG; i++) if (!s_pg[i].state || (s_pg[i].state == 2 && s_pg[i].last != s_frameNo)) { ent = i; break; }
-        if (slot < 0) slot = findRun(4);
-        if (ent >= 0 && slot >= 0) break;
-        if (!texEvictOldest()) {
-            if (ent < 0) return 0;
-            s_pg[ent].tp = key; s_pg[ent].var = VAR_DIRECT; s_pg[ent].state = 2; s_pg[ent].cell = -1; s_pg[ent].units = 0; s_pg[ent].last = s_frameNo;
-            g_texSt[2]++;
-            return 0;
-        }
+    slot = findRun(4);
+    if (slot < 0) slot = stealRun(4);
+    ent = findEnt();
+    if (ent < 0 && texEvictOldest()) ent = findEnt();
+    if (slot < 0 || ent < 0) {
+        if (ent < 0) return 0;
+        s_pg[ent].tp = key; s_pg[ent].var = VAR_DIRECT; s_pg[ent].state = 2; s_pg[ent].cell = -1; s_pg[ent].units = 0; s_pg[ent].last = s_frameNo;
+        g_texSt[2]++;
+        return 0;
     }
     for (r = 0; r < 256; r++) {
         const uint16_t *row = shAt(px, py + r);
@@ -328,10 +372,10 @@ static int bindDirect(unsigned key)
         for (w = 0; w < 64; w++) { uint16_t v = row[w] & 0x7FFF; d[w] = v ? (uint16_t)(v | 0x8000) : 0; }
     }
     off = (uint32_t)slot * 8192;
-    vramBanks(-1, 0);
+    texBank(slot, 0);
     dst = (uint16_t *)((uint8_t *)VRAM_A + off);
     for (w = 0; w < 64 * 256; w++) dst[w] = s_pageBuf[w];
-    vramBanks(1, 0);
+    texBank(slot, 1);
     s_pgWord[ent] = (off >> 3) | (3u << 20) | (5u << 23) | (7u << 26); /* 64 x 256, direct colour */
     for (w = 0; w < 4; w++) s_slotOwn[slot + w] = (uint8_t)(ent + 1);
     s_pg[ent].tp = key; s_pg[ent].var = VAR_DIRECT; s_pg[ent].state = 1; s_pg[ent].depth = 2; s_pg[ent].units = 4; s_pg[ent].cell = -1;
@@ -434,19 +478,17 @@ static int bindTexImpl(unsigned tpage, unsigned clut, int cell)
     s_texMiss = 1; s_texT0 = dsProfNow();
     {
         int ent = -1, slot = -1, r;
-        for (;;) { /* an entry and slots: free the oldest pages until both fit */
-            if (ent < 0)
-                for (i = 0; i < NPG; i++) if (!s_pg[i].state || (s_pg[i].state == 2 && s_pg[i].last != s_frameNo)) { ent = i; break; }
-            if (slot < 0) slot = findRun(units);
-            if (ent >= 0 && slot >= 0) break;
-            if (!texEvictOldest()) {
-                /* full of pages this frame draws: flat until a later frame */
-                if (ent < 0) return 0;
-                s_pg[ent].tp = key; s_pg[ent].var = var; s_pg[ent].state = 2; s_pg[ent].cell = (int8_t)cell; s_pg[ent].units = 0; s_pg[ent].last = s_frameNo;
-                if (var == VAR_SHARED) s_pgIdx[PGIX(key, cell)] = (uint8_t)ent;
-                g_texSt[2]++;
-                return 0;
-            }
+        slot = findRun(units);
+        if (slot < 0) slot = stealRun(units);
+        ent = findEnt();
+        if (ent < 0 && texEvictOldest()) ent = findEnt();
+        if (slot < 0 || ent < 0) {
+            /* full of pages this frame draws: flat until a later frame */
+            if (ent < 0) return 0;
+            s_pg[ent].tp = key; s_pg[ent].var = var; s_pg[ent].state = 2; s_pg[ent].cell = (int8_t)cell; s_pg[ent].units = 0; s_pg[ent].last = s_frameNo;
+            if (var == VAR_SHARED) s_pgIdx[PGIX(key, cell)] = (uint8_t)ent;
+            g_texSt[2]++;
+            return 0;
         }
         {
             unsigned full = depth ? 256 : 128, bytes = cell < 0 ? full : full / 2; /* bytes per converted row */
@@ -479,10 +521,10 @@ static int bindTexImpl(unsigned tpage, unsigned clut, int cell)
             uint16_t *dst;
             unsigned words = (cell < 0 ? 256u : 128u) * (cell < 0 ? (depth ? 256u : 128u) : (depth ? 128u : 64u)) / 2, w;
             unsigned sz = cell < 0 ? 5u : 4u; /* 256 or 128 texels each way */
-            vramBanks(-1, 0);
+            texBank(slot, 0);
             dst = (uint16_t *)((uint8_t *)VRAM_A + off);
             for (w = 0; w < words; w++) dst[w] = s_pageBuf[w];
-            vramBanks(1, 0);
+            texBank(slot, 1);
             /* GFX_TEX_FORMAT: offset >> 3, size, 16 / 256 colours, colour 0 transparent, texcoord mode */
             s_pgWord[ent] = (off >> 3) | (sz << 20) | (sz << 23) | ((depth ? 4u : 3u) << 26) | (1u << 29);
         }
