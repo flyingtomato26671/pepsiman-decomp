@@ -160,6 +160,8 @@ static unsigned s_frameNo, s_budget;
 unsigned g_texSt[12]; /* hit, pages converted, no room, over budget, no CLUT, evicted, invalidated, depth>1, page x<320, palettes made, rect binds, whole binds */
 static uint16_t s_pageBuf[256 * 256 / 2];
 extern unsigned g_bkSt[5];
+unsigned g_litSt[2];        /* lit groups and polygons drawn this second */
+int g_dsNoLit;
 
 static inline unsigned pgHash(unsigned tp, unsigned var, unsigned rect)
 {
@@ -756,7 +758,7 @@ void dsGxDrawOt(const uint32_t *org, unsigned n)
         LINE(10, "sort %u draw %u tex %u", sortm, drawm, texm);
         LINE(11, "wait %u load %u disc %u", waitm, loadm, discm);
         LINE(12, "logic %u ms", tot > used ? tot - used : 0);
-        LINE(21, "nat %u ms dry %d", (g_prof[8] - lastP[8]) / 33513, g_dsDry);
+        LINE(21, "nat %u lit %u ms dry %d", (g_prof[8] - lastP[8]) / 33513, (g_prof[10] - lastP[10]) / 33513, g_dsDry);
         LINE(22, "sky n%u %06x %06x y%d", s_skyN, s_skyC0, s_skyC3, (int)(int16_t)s_skyY);
         s_skyN = 0;
         LINE(23, "bake%d g%u u%u s%u %uK", g_dsBake, g_bkSt[0], g_bkSt[1], g_bkSt[2], g_bkSt[4]);
@@ -764,7 +766,8 @@ void dsGxDrawOt(const uint32_t *org, unsigned n)
         LINE(20, "cnt %u 2D %u nat %u flush %u", (g_prof[6] - lastP[6]) / 33513, (g_prof[7] - lastP[7]) / 33513, (g_prof[8] - lastP[8]) / 33513, (g_prof[9] - lastP[9]) / 33513);
         LINE(13, "nat g%u p%u 2d %u C=%d N=%d", g_dsNatStat[0], g_dsNatStat[1], g_dsNatStat[2], g_dsNatCull, g_dsNatOn);
         LINE(8, "cpu culled %u of %u", g_dsNatStat[4], g_dsNatStat[5]);
-        LINE(14, "soft lit g%u p%u", g_gsCnt[2], g_gsCnt[3]);
+        LINE(14, "lit g%u p%u nolit %d", g_litSt[0], g_litSt[1], g_dsNoLit);
+        g_litSt[0] = g_litSt[1] = 0;
         LINE(15, "soft unlit g%u p%u", g_gsCnt[4], g_gsCnt[5]);
         LINE(16, "tex hit %u pg %u pal %u", g_texSt[0], g_texSt[1], g_texSt[9]);
         LINE(17, "full %u budget %u nopal %u", g_texSt[2], g_texSt[3], g_texSt[4]);
@@ -1503,11 +1506,11 @@ SR_ITCM static void natLit(const NatGrp *g, unsigned gi, unsigned cull)
             } else {
                 /* environment layer: the normals turned by the object's rotation give the texture coordinates;
                  * added over the lit polygon where the depth is equal */
-                if (i == 0) {
+                if (lastKey != 0x7Bu) { /* the layer's texture, bound once for the group */
                     if (inBegin) { xEnd(); inBegin = 0; }
-                    lastKey = ~0u;
+                    if (!bindTex(0x7B, 0x722D)) { texOff(); break; }
+                    lastKey = 0x7Bu;
                 }
-                if (!bindTex(0x7B, 0x722D)) { texOff(); break; }
                 glPolyFmt(POLY_ALPHA(16) | cull | POLY_DEPTH_TEST_EQUAL | POLY_ID(1 + (s_polyId++ % 62)));
                 xBegin(nv == 4 ? GL_QUADS : GL_TRIANGLES);
                 for (k = 0; k < nv; k++) {
@@ -1549,7 +1552,16 @@ SR_ITCM static void natDraw(int cx, int cy)
         mv.m[9] = g->t[0] * 16; mv.m[10] = g->t[1] * 16; mv.m[11] = g->t[2] * 16;
         glLoadMatrix4x3(&mv);
         cull = (flag & 2) ? POLY_CULL_NONE : g_dsNatCull == 0 ? POLY_CULL_FRONT : g_dsNatCull == 1 ? POLY_CULL_BACK : POLY_CULL_NONE;
-        if (g->kind) { natLit(g, gi, cull); lastKey = ~0u; continue; }
+        if (g->kind) {
+            unsigned t0, p0 = s_natPolys;
+            if (g_dsNoLit) continue;
+            t0 = dsProfNow();
+            natLit(g, gi, cull);
+            g_prof[10] += dsProfNow() - t0;
+            g_litSt[0]++; g_litSt[1] += s_natPolys - p0;
+            lastKey = ~0u;
+            continue;
+        }
         if (!texd) { texOff(); lastKey = ~0u; }
         if (!trans) glPolyFmt(POLY_ALPHA(31) | cull | POLY_ID(0));
         if (!trans && g_dsBake && s_fpl && bakeEnsure(g, s_curPs)) { drawBaked(g, s_curPs); lastKey = ~0u; lastCell = -2; continue; }
