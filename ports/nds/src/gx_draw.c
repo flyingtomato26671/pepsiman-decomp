@@ -20,6 +20,7 @@ volatile unsigned g_dsStage, g_dsStageArg[4]; /* last place reached, shown by th
 #define PXU(v) ((int)(v) * 205 >> 4) /* PS1 pixel -> 1/16 DS pixel (x 12.8): +-1024 stays inside s16 */
 
 static int s_ofx = 160, s_ofy = 120; /* PS1 draw offset (the Gs library centres the origin) */
+static unsigned s_skyN, s_skyC0, s_skyC3, s_skyY;
 static int s_z;                      /* depth of the 2D layer being drawn: far (backdrop) or near (overlay) */
 static int s_clr = 0, s_clg = 0, s_clb = 0;
 static unsigned s_prims, s_polyId;
@@ -733,6 +734,8 @@ void dsGxDrawOt(const uint32_t *org, unsigned n)
         LINE(11, "wait %u load %u disc %u", waitm, loadm, discm);
         LINE(12, "logic %u ms", tot > used ? tot - used : 0);
         LINE(21, "nat %u ms dry %d", (g_prof[8] - lastP[8]) / 33513, g_dsDry);
+        LINE(22, "sky n%u %06x %06x y%d", s_skyN, s_skyC0, s_skyC3, (int)(int16_t)s_skyY);
+        s_skyN = 0;
         LINE(20, "cnt %u 2D %u nat %u flush %u", (g_prof[6] - lastP[6]) / 33513, (g_prof[7] - lastP[7]) / 33513, (g_prof[8] - lastP[8]) / 33513, (g_prof[9] - lastP[9]) / 33513);
         LINE(13, "nat g%u p%u 2d %u C=%d N=%d", g_dsNatStat[0], g_dsNatStat[1], g_dsNatStat[2], g_dsNatCull, g_dsNatOn);
         LINE(8, "cpu culled %u of %u", g_dsNatStat[4], g_dsNatStat[5]);
@@ -1312,6 +1315,7 @@ static const uint32_t *walk(const uint32_t *p, int stop)
                 poly(code, 3, c, xy, 0, 0, 0);
                 break;
             case 0x38: /* G4 */
+                if ((p[2] & 0xFFFF) == 0xFF60 && (p[4] & 0xFFFF) == 159) { s_skyN++; s_skyC0 = w1 & 0xFFFFFF; s_skyC3 = p[7] & 0xFFFFFF; s_skyY = p[6] >> 16; } /* DrawSky's bands (diagnostic) */
                 c[0] = w1; c[1] = p[3]; c[2] = p[5]; c[3] = p[7];
                 xy[0] = p[2]; xy[1] = p[4]; xy[2] = p[6]; xy[3] = p[8];
                 poly(code, 4, c, xy, 0, 0, 0);
