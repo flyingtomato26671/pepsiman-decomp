@@ -761,7 +761,7 @@ void dsGxDrawOt(const uint32_t *org, unsigned n)
         LINE(11, "wait %u load %u disc %u", waitm, loadm, discm);
         LINE(12, "logic %u ms", tot > used ? tot - used : 0);
         LINE(21, "nat %u lit %u ms dry %d", (g_prof[8] - lastP[8]) / 33513, (g_prof[10] - lastP[10]) / 33513, g_dsDry);
-        LINE(22, "build %u ms g%u wipe%u bk%u", (g_prof[11] - lastP[11]) / 33513, s_plBuilt, s_plWipes, g_bkSt[3]);
+        LINE(22, "bld %ums g%u w%u bk%u", (g_prof[11] - lastP[11]) / 33513, s_plBuilt, s_plWipes, g_bkSt[3]);
         s_plBuilt = s_plWipes = 0; g_bkSt[3] = 0;
         s_skyN = 0;
         LINE(23, "far %d cut %u bake%d %uK", g_dsFar, s_farCut, g_dsBake, g_bkSt[4]);
@@ -940,11 +940,33 @@ SR_ITCM static int natKeep(const NatGrp *g, unsigned gi, const unsigned *vn, uns
  * object space the test is one dot product and the corners are not read for a culled face. Built once per group
  * (keyed by the primitive array, validated by a checksum, dropped when the disc is read again). ---- */
 typedef struct { int16_t n[3]; int16_t pad; int32_t d; } Plane;
-typedef struct { const uint32_t *prim; const int16_t *vtx; uint32_t hdr, n, chk, vf; int32_t off, cx, cy, cz, rad; uint32_t bkRun; uint16_t bkNRuns; uint8_t bkState; } PSet; /* bkState: 0 not baked, 1 baked, 2 not bakeable */
-#define PL_POOL 4096
-#define PS_N 512
-static Plane s_planes[PL_POOL];
-static PSet s_ps[PS_N];
+typedef struct { const uint32_t *prim; const int16_t *vtx; uint32_t hdr, n, chk, vf, uf; int32_t off, cx, cy, cz, rad; uint32_t bkRun; uint16_t bkNRuns; uint8_t bkState; } PSet; /* bkState: 0 not baked, 1 baked, 2 not bakeable */
+#define PS_N 1024
+/* both pools come from the heap (what the program leaves), the planes as many as fit */
+static Plane *s_planes;
+static unsigned s_plCap;
+static PSet *s_ps;
+static void psInit(void)
+{
+    static int tried;
+    unsigned n;
+    if (tried) return;
+    tried = 1;
+    s_ps = (PSet *)calloc(PS_N, sizeof(PSet));
+    if (!s_ps) return;
+    for (n = 16384; n >= 3072; n -= 3072) {
+        void *blk = malloc(n * sizeof(Plane)), *probe;
+        if (!blk) continue;
+        probe = malloc(65536); /* the rest of the program keeps a little heap */
+        if (!probe) { free(blk); continue; }
+        free(probe);
+        s_planes = (Plane *)blk;
+        s_plCap = n;
+        return;
+    }
+    free(s_ps);
+    s_ps = 0;
+}
 static unsigned s_plUsed, s_psGen;
 static unsigned s_bkWn, s_bkUn, s_bkRn; /* baked-list pool use (below) */
 unsigned g_dsPlaneGen;
@@ -1022,13 +1044,14 @@ static void psBuild(const NatGrp *g, PSet *e)
 SR_ITCM static PSet *psGet(const NatGrp *g)
 {
     uint32_t chk;
-    unsigned h = (((uintptr_t)g->prim >> 3) * 2654435761u) >> 23, p;
-    PSet *slot = 0;
+    unsigned h = (((uintptr_t)g->prim >> 3) * 2654435761u) >> 22, p;
+    PSet *slot = 0, *old = 0;
     if (s_psGen != g_dsPlaneGen) { s_psGen = g_dsPlaneGen; psWipe(); }
-    for (p = 0; p < 4; p++) {
+    for (p = 0; p < 8; p++) {
         PSet *e = &s_ps[(h + p) & (PS_N - 1)];
         if (e->prim == g->prim) {
             if (e->vtx == g->vtx && e->hdr == g->hdr && e->n == g->n) {
+                e->uf = s_frameNo;
                 /* the checksum reads the model's memory: once a second is enough (the disc read bumps the generation) */
                 if (s_frameNo - e->vf < 30u) return e;
                 chk = psChk(g);
@@ -1037,12 +1060,14 @@ SR_ITCM static PSet *psGet(const NatGrp *g)
             slot = e;
             break;
         }
-        if (!e->prim && !slot) slot = e;
+        if (!e->prim) { if (!slot) slot = e; }
+        else if (!old || e->uf < old->uf) old = e; /* the one not drawn for longest */
     }
     chk = psChk(g);
-    if (!slot) slot = &s_ps[h & (PS_N - 1)];
-    if (g->n > PL_POOL) { slot->prim = g->prim; slot->vtx = g->vtx; slot->hdr = g->hdr; slot->n = g->n; slot->chk = chk; slot->vf = s_frameNo; slot->off = -1; slot->bkState = 2; return slot; }
-    if (s_plUsed + g->n > PL_POOL) { psWipe(); slot = &s_ps[h & (PS_N - 1)]; }
+    if (!slot) slot = old;
+    slot->uf = s_frameNo;
+    if (g->n > s_plCap) { slot->prim = g->prim; slot->vtx = g->vtx; slot->hdr = g->hdr; slot->n = g->n; slot->chk = chk; slot->vf = s_frameNo; slot->off = -1; slot->bkState = 2; return slot; }
+    if (s_plUsed + g->n > s_plCap) { psWipe(); slot = &s_ps[h & (PS_N - 1)]; slot->uf = s_frameNo; }
     slot->prim = g->prim; slot->vtx = g->vtx; slot->hdr = g->hdr; slot->n = g->n; slot->chk = chk; slot->vf = s_frameNo; slot->bkState = 0;
     slot->off = (int32_t)s_plUsed;
     s_plUsed += g->n;
@@ -1064,6 +1089,7 @@ SR_ITCM static int planeGroup(const NatGrp *g)
     long long det, L;
     s_fpl = 0;
     if (!g->n) return 0;
+    if (!s_ps) { psInit(); if (!s_ps) return 0; } /* no heap: the per-corner filter */
     for (i = 0; i < 9; i += 3) {
         int q = g->r[i] * g->r[i] + g->r[i + 1] * g->r[i + 1] + g->r[i + 2] * g->r[i + 2];
         if (q < 16450000 || q > 17100000) return 0; /* not a rotation (4096^2 = 16777216 +- 2 %) */
@@ -1179,7 +1205,7 @@ static void bkInit(void)
     unsigned kb;
     if (tried) return;
     tried = 1;
-    for (kb = 320; kb >= 64; kb -= 64) {
+    for (kb = 192; kb >= 64; kb -= 64) {
         unsigned bytes = kb * 1024, W = bytes / 17 * 3; /* words 4 B, units W / 12 x 16 B, runs W / 48 x 16 B */
         uint8_t *blk = (uint8_t *)malloc(bytes), *probe;
         if (!blk) continue;
@@ -1788,7 +1814,7 @@ void dsGxDrawOtImpl(const uint32_t *org, unsigned n)
     s_frameNo++;
     s_budget = BUDGET_UNITS;
     s_bakeBudget = BAKE_PER_FRAME;
-    bkInit();
+    if (g_dsBake) bkInit();
     s_curTex = -2; s_curPg = s_curPl = -1;
     s_tp = 0;
     t = dsProfNow();
