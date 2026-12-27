@@ -162,6 +162,8 @@ static uint16_t s_pageBuf[256 * 256 / 2];
 extern unsigned g_bkSt[5];
 unsigned g_litSt[2];        /* lit groups and polygons drawn this second */
 int g_dsNoLit;
+int g_dsFar = 6000;         /* groups wholly farther than this (camera z) are not drawn: L+R+left / right; the game's fog is fully closed at 8000 */
+static unsigned s_farCut;
 
 static inline unsigned pgHash(unsigned tp, unsigned var, unsigned rect)
 {
@@ -761,7 +763,8 @@ void dsGxDrawOt(const uint32_t *org, unsigned n)
         LINE(21, "nat %u lit %u ms dry %d", (g_prof[8] - lastP[8]) / 33513, (g_prof[10] - lastP[10]) / 33513, g_dsDry);
         LINE(22, "sky n%u %06x %06x y%d", s_skyN, s_skyC0, s_skyC3, (int)(int16_t)s_skyY);
         s_skyN = 0;
-        LINE(23, "bake%d g%u u%u s%u %uK", g_dsBake, g_bkSt[0], g_bkSt[1], g_bkSt[2], g_bkSt[4]);
+        LINE(23, "far %d cut %u bake%d %uK", g_dsFar, s_farCut, g_dsBake, g_bkSt[4]);
+        s_farCut = 0;
         g_bkSt[0] = g_bkSt[1] = g_bkSt[2] = 0;
         LINE(20, "cnt %u 2D %u nat %u flush %u", (g_prof[6] - lastP[6]) / 33513, (g_prof[7] - lastP[7]) / 33513, (g_prof[8] - lastP[8]) / 33513, (g_prof[9] - lastP[9]) / 33513);
         LINE(13, "nat g%u p%u 2d %u C=%d N=%d", g_dsNatStat[0], g_dsNatStat[1], g_dsNatStat[2], g_dsNatCull, g_dsNatOn);
@@ -1070,6 +1073,10 @@ SR_ITCM static int planeGroup(const NatGrp *g)
         (long long)ccy * H + 150LL * ccz < -(long long)rad * (H + 150) ||
         -(long long)ccy * H + 150LL * ccz < -(long long)rad * (H + 150)) {
         s_natSeen += g->n; s_natCulled += g->n;
+        return 2;
+    }
+    if (ccz - rad > g_dsFar || (long long)rad * H < (long long)ccz * 1) { /* beyond the draw distance, or under a pixel across */
+        s_natSeen += g->n; s_natCulled += g->n; s_farCut++;
         return 2;
     }
     det = (long long)g->r[0] * ((long long)g->r[4] * g->r[8] - (long long)g->r[5] * g->r[7])

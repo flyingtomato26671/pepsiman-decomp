@@ -44,12 +44,15 @@ static void dsPadPoll(void)
             if (d & KEY_X) g_dsDry = (g_dsDry + 1) & 3;                     /* L+R+X: send nothing to the geometry engine (timing) */
             if (d & KEY_SELECT) g_dsNatOn = !g_dsNatOn;           /* L+R+SELECT: hardware 3D on/off */
             if (d & KEY_B) g_dsNoLit = !g_dsNoLit;                /* L+R+B: skip the lit groups (the racer): timing */
+            if ((d & KEY_LEFT) && g_dsFar > 1000) g_dsFar -= 1000;  /* L+R+left / right: draw distance */
+            if ((d & KEY_RIGHT) && g_dsFar < 40000) g_dsFar += 1000;
             if (d & KEY_Y) g_dsBake = !g_dsBake;                  /* L+R+Y: baked display lists on/off */
             if (d & KEY_START) g_dsNatCull = ((unsigned)g_dsNatCull + 1) % 3; /* L+R+START: cull front/back/none */
             if (d & (KEY_SELECT | KEY_START)) k &= ~(KEY_SELECT | KEY_START);
             if (d & KEY_X) k &= ~KEY_X;
             if (d & KEY_Y) k &= ~KEY_Y;
             if (d & KEY_B) k &= ~KEY_B;
+            if (d & (KEY_LEFT | KEY_RIGHT)) k &= ~(KEY_LEFT | KEY_RIGHT);
         }
     }
     if (k & KEY_SELECT) b2 &= ~0x01;
