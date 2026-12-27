@@ -123,21 +123,22 @@ static void loadImageImpl(int x, int y, int w, int h, const uint16_t *src)
  * no texel remap; a palette (bank E: 128 of 16 colours, 120 of 256) is small. Only a CLUT that holds
  * black (0x0000, transparent on the PlayStation) anywhere but index 0 needs its own remapped copy of
  * the page. Pages are converted when first drawn (CONV_PER_FRAME per frame), freed least recently used. */
-#define NPG 48
+#define NPG 128
 #define NPL 160
-#define NSLOT 16
+#define NSLOT 64 /* units of 8 KB: a 4-bit page takes 4, an 8-bit page 8, a 128 x 128 cell 1 / 2, a 15-bit page 4 */
 #define NPAL4 128
 #define NPAL8 120
-#define CONV_PER_FRAME 4
+#define BUDGET_UNITS 24 /* conversion work per frame, in units of 8 KB */
 #define VAR_SHARED 0xFFFFu
 #define VAR_DIRECT 0xFFFEu
-typedef struct { uint16_t tp, var; uint8_t state, depth; int8_t slot; unsigned last; } PgEnt; /* state 0 free, 1 resident, 2 did not fit this frame */
+typedef struct { uint16_t tp, var; uint8_t state, depth, units; int8_t slot, cell; unsigned last; } PgEnt; /* state 0 free, 1 resident, 2 did not fit this frame */
 typedef struct { uint16_t clut; uint8_t state, depth, ident; int16_t idx; unsigned last; } PlEnt;
 static PgEnt s_pg[NPG];
 static PlEnt s_pl[NPL];
 static uint32_t s_pgWord[NPG], s_plWord[NPL];
 static uint8_t s_plIdx[32768];      /* CLUT position -> palette entry (0xFF none): no scanning on the hot path */
-static uint8_t s_pgIdx[512];        /* page key -> shared / direct page entry (0xFF none) */
+static uint8_t s_pgIdx[512 * 5];    /* page key (+ 512 x (cell + 1)) -> shared page entry (0xFF none) */
+#define PGIX(tp, cell) (((tp) & 511) + 512 * ((cell) + 1))
 static uint8_t s_idxInit;
 static uint8_t s_slotOwn[NSLOT];
 static uint8_t s_pal4Own[NPAL4], s_pal8Own[NPAL8];
@@ -150,11 +151,11 @@ static void texEvict(int i)
 {
     PgEnt *e = &s_pg[i];
     if (e->state == 1) {
-        int k, ns = e->depth == 1 ? 2 : 1;
-        for (k = 0; k < ns; k++) s_slotOwn[e->slot + k] = 0;
+        int k;
+        for (k = 0; k < e->units; k++) s_slotOwn[e->slot + k] = 0;
         g_texSt[5]++;
     }
-    if (e->var >= VAR_DIRECT && s_pgIdx[e->tp & 511] == i) s_pgIdx[e->tp & 511] = 0xFF;
+    if (e->var >= VAR_DIRECT && e->tp != 0xFFFF && s_pgIdx[PGIX(e->tp, e->cell)] == i) s_pgIdx[PGIX(e->tp, e->cell)] = 0xFF;
     e->state = 0; e->tp = 0xFFFF;
     if (s_curPg == i) s_curPg = -1;
 }
@@ -221,6 +222,13 @@ static int palEvictOldest(void)
 static int findRun(int ns)
 {
     int i, k;
+    if (ns < 4) { /* small cells from the top, whole pages from the bottom: little fragmentation */
+        for (i = NSLOT - ns; i >= 0; i -= ns) {
+            for (k = 0; k < ns && !s_slotOwn[i + k]; k++) {}
+            if (k == ns) return i;
+        }
+        return -1;
+    }
     for (i = 0; i + ns <= NSLOT; i += ns) {
         for (k = 0; k < ns && !s_slotOwn[i + k]; k++) {}
         if (k == ns) return i;
@@ -241,10 +249,10 @@ static void vramBanks(int tex, int pal)
 
 static int s_texMiss; /* set when the call had to convert a page */
 static unsigned s_texT0;
-static int bindTexImpl(unsigned tpage, unsigned clut);
+static int bindTexImpl(unsigned tpage, unsigned clut, int cell);
 static int bindTex(unsigned tpage, unsigned clut)
 {
-    int r = bindTexImpl(tpage, clut);
+    int r = bindTexImpl(tpage, clut, -1);
     if (s_texMiss) { g_prof[2] += dsProfNow() - s_texT0; s_texMiss = 0; }
     return r;
 }
@@ -299,17 +307,17 @@ static int bindDirect(unsigned key)
             s_curTex = 0;
             return 1;
         }
-    if (!s_budget) { g_texSt[3]++; return 0; }
-    s_budget--;
+    if (s_budget < 4) { g_texSt[3]++; return 0; }
+    s_budget -= 4;
     s_texMiss = 1; s_texT0 = dsProfNow();
     for (;;) {
         if (ent < 0)
             for (i = 0; i < NPG; i++) if (!s_pg[i].state || (s_pg[i].state == 2 && s_pg[i].last != s_frameNo)) { ent = i; break; }
-        if (slot < 0) slot = findRun(1);
+        if (slot < 0) slot = findRun(4);
         if (ent >= 0 && slot >= 0) break;
         if (!texEvictOldest()) {
             if (ent < 0) return 0;
-            s_pg[ent].tp = key; s_pg[ent].var = VAR_DIRECT; s_pg[ent].state = 2; s_pg[ent].last = s_frameNo;
+            s_pg[ent].tp = key; s_pg[ent].var = VAR_DIRECT; s_pg[ent].state = 2; s_pg[ent].cell = -1; s_pg[ent].units = 0; s_pg[ent].last = s_frameNo;
             g_texSt[2]++;
             return 0;
         }
@@ -319,14 +327,14 @@ static int bindDirect(unsigned key)
         uint16_t *d = s_pageBuf + r * 64;
         for (w = 0; w < 64; w++) { uint16_t v = row[w] & 0x7FFF; d[w] = v ? (uint16_t)(v | 0x8000) : 0; }
     }
-    off = (uint32_t)slot * 32768;
+    off = (uint32_t)slot * 8192;
     vramBanks(-1, 0);
     dst = (uint16_t *)((uint8_t *)VRAM_A + off);
     for (w = 0; w < 64 * 256; w++) dst[w] = s_pageBuf[w];
     vramBanks(1, 0);
     s_pgWord[ent] = (off >> 3) | (3u << 20) | (5u << 23) | (7u << 26); /* 64 x 256, direct colour */
-    s_slotOwn[slot] = (uint8_t)(ent + 1);
-    s_pg[ent].tp = key; s_pg[ent].var = VAR_DIRECT; s_pg[ent].state = 1; s_pg[ent].depth = 2;
+    for (w = 0; w < 4; w++) s_slotOwn[slot + w] = (uint8_t)(ent + 1);
+    s_pg[ent].tp = key; s_pg[ent].var = VAR_DIRECT; s_pg[ent].state = 1; s_pg[ent].depth = 2; s_pg[ent].units = 4; s_pg[ent].cell = -1;
     s_pg[ent].slot = slot; s_pg[ent].last = s_frameNo;
     g_texSt[1]++;
     if (s_curTex == -2 || s_curPg != ent) { GFX_TEX_FORMAT = s_pgWord[ent]; s_curPg = ent; }
@@ -335,19 +343,19 @@ static int bindDirect(unsigned key)
 }
 
 /* returns 1 and binds when the page can be drawn textured */
-static int bindTexImpl(unsigned tpage, unsigned clut)
+static int bindTexImpl(unsigned tpage, unsigned clut, int cell)
 {
     unsigned depth = (tpage >> 7) & 3, key = tpage & 0x19F;
-    int i, pl = -1, pg = -1, n, px, py, ns, var;
+    int i, pl = -1, pg = -1, n, px, py, units, var;
     const uint16_t *cp;
     static unsigned lastKey = ~0u, lastClut; /* the previous query, when it bound */
-    static int lastPg, lastPl;
+    static int lastPg, lastPl, lastCell;
     uint16_t pc[256];
     uint8_t map[256];
     if (depth > 2) { g_texSt[7]++; return 0; }
     if (depth == 2) return bindDirect(key);
-    if (key == lastKey && clut == lastClut && s_pg[lastPg].state == 1 && s_pl[lastPl].state == 1 &&
-        s_pg[lastPg].tp == key && s_pl[lastPl].clut == clut &&
+    if (key == lastKey && clut == lastClut && cell == lastCell && s_pg[lastPg].state == 1 && s_pl[lastPl].state == 1 &&
+        s_pg[lastPg].tp == key && s_pg[lastPg].cell == cell && s_pl[lastPl].clut == clut &&
         s_pg[lastPg].var == (s_pl[lastPl].ident ? VAR_SHARED : clut)) {
         s_pg[lastPg].last = s_pl[lastPl].last = s_frameNo;
         g_texSt[0]++;
@@ -357,7 +365,7 @@ static int bindTexImpl(unsigned tpage, unsigned clut)
     px = (key & 15) * 64;
     py = (key & 16) ? 256 : 0;
     n = depth ? 256 : 16;
-    ns = depth ? 2 : 1;
+    units = cell < 0 ? (depth ? 8 : 4) : (depth ? 2 : 1);
     if (px < SH_X0) { g_texSt[8]++; return 0; }
 
     /* the palette */
@@ -397,8 +405,8 @@ static int bindTexImpl(unsigned tpage, unsigned clut)
 
     /* the page */
     if (var == VAR_SHARED) {
-        i = s_pgIdx[key];
-        if (i != 0xFF && s_pg[i].state && s_pg[i].tp == key && s_pg[i].var == var) {
+        i = s_pgIdx[PGIX(key, cell)];
+        if (i != 0xFF && s_pg[i].state && s_pg[i].tp == key && s_pg[i].var == var && s_pg[i].cell == cell) {
             if (s_pg[i].state == 2) {
                 if (s_pg[i].last == s_frameNo) return 0; /* did not fit this frame: flat colour */
                 texEvict(i);                             /* try again */
@@ -406,7 +414,7 @@ static int bindTexImpl(unsigned tpage, unsigned clut)
         }
     } else {
         for (i = 0; i < NPG; i++)
-            if (s_pg[i].state && s_pg[i].tp == key && s_pg[i].var == var) {
+            if (s_pg[i].state && s_pg[i].tp == key && s_pg[i].var == var && s_pg[i].cell == cell) {
                 if (s_pg[i].state == 2) {
                     if (s_pg[i].last == s_frameNo) return 0;
                     texEvict(i);
@@ -417,31 +425,33 @@ static int bindTexImpl(unsigned tpage, unsigned clut)
     if (pg >= 0 && s_pg[pg].state == 1) {
         s_pg[pg].last = s_frameNo;
         g_texSt[0]++;
-        lastKey = key; lastClut = clut; lastPg = pg; lastPl = pl;
+        lastKey = key; lastClut = clut; lastPg = pg; lastPl = pl; lastCell = cell;
         texUse(pg, pl);
         return 1;
     }
-    if (!s_budget) { g_texSt[3]++; return 0; } /* conversions are spread over frames */
-    s_budget--;
+    if (s_budget < (unsigned)units) { g_texSt[3]++; return 0; } /* conversions are spread over frames */
+    s_budget -= units;
     s_texMiss = 1; s_texT0 = dsProfNow();
     {
         int ent = -1, slot = -1, r;
         for (;;) { /* an entry and slots: free the oldest pages until both fit */
             if (ent < 0)
                 for (i = 0; i < NPG; i++) if (!s_pg[i].state || (s_pg[i].state == 2 && s_pg[i].last != s_frameNo)) { ent = i; break; }
-            if (slot < 0) slot = findRun(ns);
+            if (slot < 0) slot = findRun(units);
             if (ent >= 0 && slot >= 0) break;
             if (!texEvictOldest()) {
                 /* full of pages this frame draws: flat until a later frame */
                 if (ent < 0) return 0;
-                s_pg[ent].tp = key; s_pg[ent].var = var; s_pg[ent].state = 2; s_pg[ent].last = s_frameNo;
-                if (var == VAR_SHARED) s_pgIdx[key] = (uint8_t)ent;
+                s_pg[ent].tp = key; s_pg[ent].var = var; s_pg[ent].state = 2; s_pg[ent].cell = (int8_t)cell; s_pg[ent].units = 0; s_pg[ent].last = s_frameNo;
+                if (var == VAR_SHARED) s_pgIdx[PGIX(key, cell)] = (uint8_t)ent;
                 g_texSt[2]++;
                 return 0;
             }
         }
         {
-            unsigned bytes = depth ? 256 : 128;
+            unsigned full = depth ? 256 : 128, bytes = cell < 0 ? full : full / 2; /* bytes per converted row */
+            unsigned rows = cell < 0 ? 256 : 128, col = cell < 0 ? 0 : (unsigned)(cell & 1) * (bytes / 2); /* first halfword of the row */
+            unsigned row0 = cell < 0 ? 0 : (unsigned)(cell >> 1) * 128;
             uint8_t tab[256]; /* 4-bit: a byte holds two texels */
             uint8_t *pb = (uint8_t *)s_pageBuf;
             int k, ident = (var == VAR_SHARED);
@@ -451,8 +461,8 @@ static int bindTexImpl(unsigned tpage, unsigned clut)
                 if (!depth)
                     for (k = 0; k < 256; k++) tab[k] = map[k & 15] | map[k >> 4] << 4;
             }
-            for (r = 0; r < 256; r++) {
-                const uint16_t *row = shAt(px, py + r);
+            for (r = 0; r < (int)rows; r++) {
+                const uint16_t *row = shAt(px, py + row0 + r) + col;
                 uint8_t *d = pb + r * bytes;
                 unsigned q;
                 if (ident) { memcpy(d, row, bytes); continue; } /* same layout: low nibble / byte first */
@@ -465,22 +475,24 @@ static int bindTexImpl(unsigned tpage, unsigned clut)
         }
         {
             /* VRAM takes 16-bit writes only, and only while the banks are mapped as plain memory */
-            uint32_t off = (uint32_t)slot * 32768;
+            uint32_t off = (uint32_t)slot * 8192;
             uint16_t *dst;
-            unsigned words = depth ? 256 * 256 / 2 : 256 * 256 / 4, w;
+            unsigned words = (cell < 0 ? 256u : 128u) * (cell < 0 ? (depth ? 256u : 128u) : (depth ? 128u : 64u)) / 2, w;
+            unsigned sz = cell < 0 ? 5u : 4u; /* 256 or 128 texels each way */
             vramBanks(-1, 0);
             dst = (uint16_t *)((uint8_t *)VRAM_A + off);
             for (w = 0; w < words; w++) dst[w] = s_pageBuf[w];
             vramBanks(1, 0);
-            /* GFX_TEX_FORMAT: offset >> 3, 256 x 256, 16 / 256 colours, colour 0 transparent, texcoord mode */
-            s_pgWord[ent] = (off >> 3) | (5u << 20) | (5u << 23) | ((depth ? 4u : 3u) << 26) | (1u << 29);
+            /* GFX_TEX_FORMAT: offset >> 3, size, 16 / 256 colours, colour 0 transparent, texcoord mode */
+            s_pgWord[ent] = (off >> 3) | (sz << 20) | (sz << 23) | ((depth ? 4u : 3u) << 26) | (1u << 29);
         }
-        for (i = 0; i < ns; i++) s_slotOwn[slot + i] = (uint8_t)(ent + 1);
+        for (i = 0; i < units; i++) s_slotOwn[slot + i] = (uint8_t)(ent + 1);
         s_pg[ent].tp = key; s_pg[ent].var = var; s_pg[ent].state = 1; s_pg[ent].depth = depth;
+        s_pg[ent].units = (uint8_t)units; s_pg[ent].cell = (int8_t)cell;
         s_pg[ent].slot = slot; s_pg[ent].last = s_frameNo;
-        if (var == VAR_SHARED) s_pgIdx[key] = (uint8_t)ent;
+        if (var == VAR_SHARED) s_pgIdx[PGIX(key, cell)] = (uint8_t)ent;
         g_texSt[1]++;
-        lastKey = key; lastClut = clut; lastPg = ent; lastPl = pl;
+        lastKey = key; lastClut = clut; lastPg = ent; lastPl = pl; lastCell = cell;
         texUse(ent, pl);
         return 1;
     }
@@ -489,6 +501,32 @@ static int bindTexImpl(unsigned tpage, unsigned clut)
 static void texOff(void)
 {
     if (s_curTex != -2) { GFX_TEX_FORMAT = 0; s_curTex = -2; }
+}
+
+/* The native pass binds the 128 x 128 cell of a page that a polygon's texture coordinates fall in (the whole page when they
+ * straddle cells, or for 15-bit pages); the coordinates are then taken from the cell's corner s_uvOu, s_uvOv. */
+static unsigned s_uvOu, s_uvOv;
+static inline int uvCell(unsigned tpage, const uint32_t *uv, unsigned nv)
+{
+    unsigned j, umin = 255, umax = 0, vmin = 255, vmax = 0;
+    if (((tpage >> 7) & 3) > 1) return -1;
+    for (j = 0; j < nv; j++) {
+        unsigned u = uv[j] & 0xFF, v = (uv[j] >> 8) & 0xFF;
+        if (u < umin) umin = u;
+        if (u > umax) umax = u;
+        if (v < vmin) vmin = v;
+        if (v > vmax) vmax = v;
+    }
+    if ((umin >> 7) != (umax >> 7) || (vmin >> 7) != (vmax >> 7)) return -1;
+    return (int)((vmin >> 7) * 2 + (umin >> 7));
+}
+static int bindTexCell(unsigned tpage, unsigned clut, int cell)
+{
+    int r = bindTexImpl(tpage, clut, cell);
+    if (s_texMiss) { g_prof[2] += dsProfNow() - s_texT0; s_texMiss = 0; }
+    s_uvOu = cell < 0 ? 0 : (unsigned)(cell & 1) * 128;
+    s_uvOv = cell < 0 ? 0 : (unsigned)(cell >> 1) * 128;
+    return r;
 }
 
 static inline void colourT(uint32_t w, int tex, unsigned code)
@@ -984,6 +1022,7 @@ SR_ITCM static void natLit(const NatGrp *g, unsigned gi, unsigned cull)
     unsigned mode = g->hdr >> 24, nv = (mode & 8) ? 4 : 3, stride = ((g->hdr >> 8) & 0xFF) + 1, i, k, inBegin = 0, pass;
     int trans = (g->kind == 3) || (mode & 2);
     unsigned lastKey = ~0u;
+    int lastCell = -2;
     for (pass = 0; pass < (g->kind == 2 ? 2u : 1u); pass++) {
         if (pass == 0 && !trans) glPolyFmt(POLY_ALPHA(31) | cull | POLY_ID(0));
         for (i = 0; i < g->n && s_natPolys < s_natCap; i++) {
@@ -1001,11 +1040,13 @@ SR_ITCM static void natLit(const NatGrp *g, unsigned gi, unsigned cull)
             if (g_dsDry == 2) continue;
             if (pass == 0) {
                 unsigned key = (uv[1] >> 16) | ((uv[0] >> 16) << 16);
-                if (key != lastKey) {
+                int cell = uvCell(uv[1] >> 16, uv, nv);
+                if (key != lastKey || cell != lastCell) {
                     if (inBegin) { xEnd(); inBegin = 0; }
-                    ok = bindTex(uv[1] >> 16, uv[0] >> 16);
+                    ok = bindTexCell(uv[1] >> 16, uv[0] >> 16, cell);
                     if (!ok) texOff();
                     lastKey = ok ? key : ~0u;
+                    lastCell = cell;
                 } else ok = 1;
                 if (trans) {
                     if (inBegin) { xEnd(); inBegin = 0; }
@@ -1016,7 +1057,7 @@ SR_ITCM static void natLit(const NatGrp *g, unsigned gi, unsigned cull)
                     unsigned j = nv == 4 ? order4[k] : k;
                     const int16_t *v = g->vtx + (nn[j] >> 16) * 4;
                     colourT(ncGet(g, gi, nn[j] & 0xFFFF)->litw, ok, mode);
-                    if (ok) xTex((uv[j] & 0xFF) << 4, ((uv[j] >> 8) & 0xFF) << 4);
+                    if (ok) xTex(((uv[j] & 0xFF) - s_uvOu) << 4, (((uv[j] >> 8) & 0xFF) - s_uvOv) << 4);
                     xVtx(v[0], v[1], v[2]);
                 }
                 s_natPolys++;
@@ -1052,7 +1093,7 @@ SR_ITCM static void natDraw(int cx, int cy)
 {
     static const uint8_t order4[4] = {0, 1, 3, 2};
     unsigned gi;
-    int lastH = -1;
+    int lastH = -1, lastCell = -2;
     unsigned lastKey = ~0u;
     for (gi = 0; gi < s_natN; gi++) {
         const NatGrp *g = &s_nat[gi];
@@ -1094,11 +1135,13 @@ SR_ITCM static void natDraw(int cx, int cy)
             if (g_dsDry == 2) continue;
             if (texd) {
                 unsigned key = (w[2] >> 16) | ((w[1] >> 16) << 16);
-                if (key != lastKey) {
+                int cell = uvCell(w[2] >> 16, uv, nv);
+                if (key != lastKey || cell != lastCell) {
                     if (inBegin) { xEnd(); inBegin = 0; }
-                    ok = bindTex(w[2] >> 16, w[1] >> 16);
+                    ok = bindTexCell(w[2] >> 16, w[1] >> 16, cell);
                     if (!ok) texOff();
                     lastKey = ok ? key : ~0u;
+                    lastCell = cell;
                 } else ok = 1;
             }
             if (trans) {
@@ -1111,7 +1154,7 @@ SR_ITCM static void natDraw(int cx, int cy)
                 unsigned vn = (vi[j >> 1] >> ((j & 1) * 16)) & 0xFFFF;
                 const int16_t *v = g->vtx + vn * 4;
                 colourT(gour ? col[j] : col[0], ok, mode);
-                if (ok) xTex((uv[j] & 0xFF) << 4, ((uv[j] >> 8) & 0xFF) << 4);
+                if (ok) xTex(((uv[j] & 0xFF) - s_uvOu) << 4, (((uv[j] >> 8) & 0xFF) - s_uvOv) << 4);
                 xVtx(v[0], v[1], v[2]);
             }
             s_natPolys++;
@@ -1272,7 +1315,7 @@ void dsGxDrawOtImpl(const uint32_t *org, unsigned n)
     ortho2d();
     STAGE(11);
     s_frameNo++;
-    s_budget = CONV_PER_FRAME;
+    s_budget = BUDGET_UNITS;
     s_curTex = -2; s_curPg = s_curPl = -1;
     s_tp = 0;
     t = dsProfNow();
