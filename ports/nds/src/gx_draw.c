@@ -631,6 +631,8 @@ void dsGxDrawOt(const uint32_t *org, unsigned n)
  * {len 1 | link, 0xFE000000 | index} into the OT at the object's depth. The drawing walks the OT up
  * to the first marker (backdrops, 2D far), then draws every recorded group with the geometry engine
  * (depth buffer, culling, perspective-correct textures), then the rest of the OT (overlays). */
+/* The native pass's hot code runs from the ARM9's instruction TCM (single-cycle, no cache misses against the slow main RAM) */
+#define SR_ITCM __attribute__((section(".itcm.text"), long_call, noinline))
 #define NAT_MAX 448
 typedef struct {
     int32_t r[9], t[3];
@@ -742,7 +744,7 @@ static inline const VCache *vcGet(const NatGrp *g, unsigned gi, unsigned idx)
     return e;
 }
 
-static int natKeep(const NatGrp *g, unsigned gi, const unsigned *vn, unsigned nv, int dbl)
+SR_ITCM static int natKeep(const NatGrp *g, unsigned gi, const unsigned *vn, unsigned nv, int dbl)
 {
     const VCache *c[4];
     uint32_t andc = ~0u, orc = 0;
@@ -855,7 +857,7 @@ static void psBuild(const NatGrp *g, PSet *e)
     e->rad = ((mx[0] - mn[0]) + (mx[1] - mn[1]) + (mx[2] - mn[2])) / 2 + 2;
 }
 
-static const PSet *psGet(const NatGrp *g)
+SR_ITCM static const PSet *psGet(const NatGrp *g)
 {
     uint32_t chk;
     unsigned h = (((uintptr_t)g->prim >> 3) * 2654435761u) >> 23, p;
@@ -887,7 +889,7 @@ static const PSet *psGet(const NatGrp *g)
 }
 
 /* 0: planes not usable (per-corner filter), 1: planes set up, 2: the whole group is out of view */
-static int planeGroup(const NatGrp *g)
+SR_ITCM static int planeGroup(const NatGrp *g)
 {
     const PSet *ps;
     int i, H = g->h, ccx, ccy, ccz, rad, tx = g->t[0], ty = g->t[1], tz = g->t[2];
@@ -976,7 +978,7 @@ static inline const NCache *ncGet(const NatGrp *g, unsigned gi, unsigned idx)
     return e;
 }
 
-static void natLit(const NatGrp *g, unsigned gi, unsigned cull)
+SR_ITCM static void natLit(const NatGrp *g, unsigned gi, unsigned cull)
 {
     static const uint8_t order4[4] = {0, 1, 3, 2};
     unsigned mode = g->hdr >> 24, nv = (mode & 8) ? 4 : 3, stride = ((g->hdr >> 8) & 0xFF) + 1, i, k, inBegin = 0, pass;
@@ -1046,7 +1048,7 @@ static void natLit(const NatGrp *g, unsigned gi, unsigned cull)
     }
 }
 
-static void natDraw(int cx, int cy)
+SR_ITCM static void natDraw(int cx, int cy)
 {
     static const uint8_t order4[4] = {0, 1, 3, 2};
     unsigned gi;
