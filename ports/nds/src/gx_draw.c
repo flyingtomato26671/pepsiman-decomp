@@ -162,6 +162,9 @@ static uint16_t s_pageBuf[256 * 256 / 2];
 extern unsigned g_bkSt[5];
 unsigned g_litSt[2];        /* lit groups and polygons drawn this second */
 int g_dsNoLit;
+int g_dsFx;   /* 0 all effects, 1 no reflections, 2 no reflections and no lighting (L+R+DOWN) */
+int g_dsFine; /* L+R+UP: split the lit path (filter / bind / emit) */
+unsigned g_fine[3];
 int g_dsHwLit = 1; /* lighting by the geometry engine (L+R+A) */
 int g_dsFar = 6000;         /* groups wholly farther than this (camera z) are not drawn: L+R+left / right; the game's fog is fully closed at 8000 */
 static unsigned s_farCut, s_plBuilt, s_plWipes;
@@ -762,7 +765,9 @@ void dsGxDrawOt(const uint32_t *org, unsigned n)
         LINE(11, "wait %u load %u disc %u", waitm, loadm, discm);
         LINE(12, "logic %u ms", tot > used ? tot - used : 0);
         LINE(21, "nat %u lit %u ms dry %d", (g_prof[8] - lastP[8]) / 33513, (g_prof[10] - lastP[10]) / 33513, g_dsDry);
-        LINE(22, "bld %ums g%u w%u bk%u", (g_prof[11] - lastP[11]) / 33513, s_plBuilt, s_plWipes, g_bkSt[3]);
+        if (g_dsFine) LINE(22, "fine f%u b%u e%u fx%d", g_fine[0] / 33513, g_fine[1] / 33513, g_fine[2] / 33513, g_dsFx);
+        else LINE(22, "bld %ums g%u w%u bk%u fx%d", (g_prof[11] - lastP[11]) / 33513, s_plBuilt, s_plWipes, g_bkSt[3], g_dsFx);
+        g_fine[0] = g_fine[1] = g_fine[2] = 0;
         s_plBuilt = s_plWipes = 0; g_bkSt[3] = 0;
         s_skyN = 0;
         LINE(23, "far %d cut %u bake%d %uK", g_dsFar, s_farCut, g_dsBake, g_bkSt[4]);
@@ -1584,25 +1589,29 @@ static inline uint32_t nrmWord(const int16_t *n)
 
 SR_ITCM static void natLit(const NatGrp *g, unsigned gi, unsigned cull, int hw)
 {
+    unsigned fa = 0, fb = 0, fc = 0, fd = 0;
+    int fine = g_dsFine, fx = g_dsFx;
     static const uint8_t order4[4] = {0, 1, 3, 2};
     unsigned mode = g->hdr >> 24, nv = (mode & 8) ? 4 : 3, stride = ((g->hdr >> 8) & 0xFF) + 1, i, k, inBegin = 0, pass;
     int trans = (g->kind == 3) || (mode & 2);
     unsigned lastKey = ~0u, lbits = hw ? (POLY_FORMAT_LIGHT0 | POLY_FORMAT_LIGHT1 | POLY_FORMAT_LIGHT2) : 0;
     int lastCell = -2;
-    for (pass = 0; pass < (g->kind == 2 ? 2u : 1u); pass++) {
+    for (pass = 0; pass < (g->kind == 2 && fx < 1 ? 2u : 1u); pass++) {
         if (pass == 0 && !trans) glPolyFmt(POLY_ALPHA(31) | cull | POLY_ID(0) | lbits);
         for (i = 0; i < g->n && s_natPolys < s_natCap; i++) {
             const uint32_t *w = g->prim + i * stride, *uv = w + 1, *nn = w + 1 + nv;
             int ok;
             if (g_dsDry >= 3) continue;
+            if (fine) fa = dsProfNow();
             if (s_fpl) {
                 s_natSeen++;
-                if (planeCull(&s_fpl[i])) { s_natCulled++; continue; }
+                if (planeCull(&s_fpl[i])) { s_natCulled++; if (fine) g_fine[0] += dsProfNow() - fa; continue; }
             } else {
                 unsigned vn[4], q;
                 for (q = 0; q < nv; q++) vn[q] = nn[q] >> 16;
-                if (!natKeep(g, gi, vn, nv, (g->hdr >> 16) & 2)) continue;
+                if (!natKeep(g, gi, vn, nv, (g->hdr >> 16) & 2)) { if (fine) g_fine[0] += dsProfNow() - fa; continue; }
             }
+            if (fine) { fb = dsProfNow(); g_fine[0] += fb - fa; }
             if (g_dsDry == 2) continue;
             if (pass == 0) {
                 unsigned key = (uv[1] >> 16) | ((uv[0] >> 16) << 16);
@@ -1614,6 +1623,7 @@ SR_ITCM static void natLit(const NatGrp *g, unsigned gi, unsigned cull, int hw)
                     lastKey = ok ? key : ~0u;
                     lastCell = (int)rect;
                 } else ok = 1;
+                if (fine) { fc = dsProfNow(); g_fine[1] += fc - fb; }
                 if (trans) {
                     if (inBegin) { xEnd(); inBegin = 0; }
                     glPolyFmt(POLY_ALPHA(16) | cull | POLY_ID(1 + (s_polyId++ % 62)) | lbits);
@@ -1622,13 +1632,15 @@ SR_ITCM static void natLit(const NatGrp *g, unsigned gi, unsigned cull, int hw)
                 for (k = 0; k < nv; k++) {
                     unsigned j = nv == 4 ? order4[k] : k;
                     const int16_t *v = g->vtx + (nn[j] >> 16) * 4;
-                    if (hw && !(mode & 1)) { if (!g_dsDry) GFX_NORMAL = nrmWord(g->nrm + (nn[j] & 0xFFFF) * 4); }
+                    if (fx >= 2) colourT(0x808080u, ok, mode);
+                    else if (hw && !(mode & 1)) { if (!g_dsDry) GFX_NORMAL = nrmWord(g->nrm + (nn[j] & 0xFFFF) * 4); }
                     else colourT(ncGet(g, gi, nn[j] & 0xFFFF)->litw, ok, mode);
                     if (ok) xTex(((uv[j] & 0xFF) - s_uvOu) << s_uvSh, (((uv[j] >> 8) & 0xFF) - s_uvOv) << s_uvSh);
                     xVtx(v[0], v[1], v[2]);
                 }
                 s_natPolys++;
                 if (trans) { xEnd(); inBegin = 0; }
+                if (fine) { fd = dsProfNow(); g_fine[2] += fd - fc; }
             } else {
                 /* environment layer: the normals turned by the object's rotation give the texture coordinates;
                  * added over the lit polygon where the depth is equal */
@@ -1677,7 +1689,7 @@ SR_ITCM static void natDraw(int cx, int cy)
         mv.m[3] = g->r[1] * 16; mv.m[4] = g->r[4] * 16; mv.m[5] = g->r[7] * 16;
         mv.m[6] = g->r[2] * 16; mv.m[7] = g->r[5] * 16; mv.m[8] = g->r[8] * 16;
         mv.m[9] = g->t[0] * 16; mv.m[10] = g->t[1] * 16; mv.m[11] = g->t[2] * 16;
-        if (g->kind && g_dsHwLit && !g_dsNoLit && !g_dsDry) hw = 1; else { hw = 0; glLoadMatrix4x3(&mv); }
+        if (g->kind && g_dsHwLit && !g_dsNoLit && !g_dsDry && g_dsFx < 2) hw = 1; else { hw = 0; glLoadMatrix4x3(&mv); }
         if (hw) hwLightSetup(g, &mv);
         cull = (flag & 2) ? POLY_CULL_NONE : g_dsNatCull == 0 ? POLY_CULL_FRONT : g_dsNatCull == 1 ? POLY_CULL_BACK : POLY_CULL_NONE;
         if (g->kind) {
