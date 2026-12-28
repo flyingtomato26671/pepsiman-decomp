@@ -10,6 +10,13 @@
 #include <stdlib.h>
 #include "ds_port.h"
 
+/* The geometry engine keeps the current vertex colour: colW() does not write it again when it is the same, and every other
+ * writer goes through glColor, which forgets it. */
+static unsigned s_lastCol = ~0u;
+static inline void colW(unsigned c) { if (c != s_lastCol) { s_lastCol = c; GFX_COLOR = c; } }
+#undef glColor
+#define glColor(c) do { s_lastCol = ~0u; GFX_COLOR = (c); } while (0)
+
 volatile unsigned g_dsStage, g_dsStageArg[4]; /* last place reached, shown by the vblank handler */
 #define STAGE(n) (g_dsStage = (n))
 /* printed from the game's thread only (never from an interrupt: newlib needs a thread) */
@@ -198,9 +205,11 @@ static void pgRemove(int ent)
         if (s_pgHash[(h + p) & (PH_N - 1)] == ent) { s_pgHash[(h + p) & (PH_N - 1)] = PH_DEAD; return; }
 }
 
+static unsigned s_bcEpoch = 1; /* bumped whenever a page or a palette entry is dropped: the binding cache is then stale */
 static void texEvict(int i)
 {
     PgEnt *e = &s_pg[i];
+    s_bcEpoch++;
     if (e->state == 1) {
         unsigned k;
         for (k = 0; k < e->units; k++) s_slotOwn[e->slot + k] = 0;
@@ -216,6 +225,7 @@ static void palEvict(int i)
     PlEnt *p = &s_pl[i];
     int k;
     if (p->state != 1) return;
+    s_bcEpoch++;
     if (p->depth) s_pal8Own[p->idx]--; else s_pal4Own[p->idx]--; /* the slot is released with its last user */
     p->state = 0;
     if (s_plIdx[p->clut & 32767] == i) s_plIdx[p->clut & 32767] = 0xFF;
@@ -638,10 +648,35 @@ static inline unsigned uvRect(unsigned tpage, const uint32_t *uv, unsigned nv)
     for (hl = 6; hl < 8 && (vmin >> hl) != (vmax >> hl); hl++) {}
     return RECT((umin >> wl) << wl, (vmin >> hl) << hl, wl, hl) | RHALF;
 }
+/* One compact entry per (page, CLUT, rectangle) that was bound without a conversion: while nothing was evicted it names the
+ * page and palette entries and their register words, so a repeated bind touches a single cache line (the full lookup walks
+ * the palette index, the hash and the entry tables, which do not fit the 4 KB data cache). The entries' last-use stamps are
+ * refreshed on the first hit of each frame. */
+typedef struct { uint32_t t1, pgw, plw, frame; uint16_t rect, pg, pl, epoch; } BindC;
+static BindC s_bc[256];
 static int bindTexRect(unsigned tpage, unsigned clut, unsigned rect)
 {
-    int r = bindTexImpl(tpage, clut, rect);
+    int r, miss;
+    unsigned t1 = (tpage & 0x19F) | clut << 16, h = ((t1 >> 3) ^ (t1 >> 16) ^ rect * 7u) & 255;
+    BindC *e = &s_bc[h];
+    if (e->t1 == t1 && e->rect == rect && e->epoch == (uint16_t)s_bcEpoch) {
+        if (e->frame != s_frameNo) { s_pg[e->pg].last = s_pl[e->pl].last = s_frameNo; e->frame = s_frameNo; }
+        if (s_curTex == -2 || s_curPg != e->pg) { GFX_TEX_FORMAT = e->pgw; s_curPg = e->pg; }
+        if (s_curTex == -2 || s_curPl != e->pl) { GFX_PAL_FORMAT = e->plw; s_curPl = e->pl; }
+        s_curTex = 0;
+        s_bPg = e->pg; s_bPl = e->pl;
+        s_uvOu = RX0(rect); s_uvOv = RY0(rect); s_uvSh = (rect & RHALF) ? 3 : 4;
+        g_texSt[0]++;
+        if (rect == RECT_WHOLE) g_texSt[11]++; else g_texSt[10]++;
+        return 1;
+    }
+    r = bindTexImpl(tpage, clut, rect);
+    miss = s_texMiss;
     if (s_texMiss) { g_prof[2] += dsProfNow() - s_texT0; s_texMiss = 0; }
+    if (r && !miss && ((tpage >> 7) & 3) < 2) {
+        e->t1 = t1; e->rect = (uint16_t)rect; e->pg = (uint16_t)s_bPg; e->pl = (uint16_t)s_bPl;
+        e->pgw = s_pgWord[s_bPg]; e->plw = s_plWord[s_bPl]; e->epoch = (uint16_t)s_bcEpoch; e->frame = s_frameNo;
+    }
     s_uvOu = RX0(rect); s_uvOv = RY0(rect); s_uvSh = (rect & RHALF) ? 3 : 4;
     if (rect == RECT_WHOLE) g_texSt[11]++; else g_texSt[10]++;
     return r;
@@ -650,10 +685,10 @@ static int bindTexRect(unsigned tpage, unsigned clut, unsigned rect)
 static inline void colourT(uint32_t w, int tex, unsigned code)
 {
     unsigned r = w & 0xFF, g = (w >> 8) & 0xFF, b = (w >> 16) & 0xFF;
-    if (!tex) { glColor(RGB15(r >> 3, g >> 3, b >> 3)); return; }
-    if (code & 1) { glColor(RGB15(31, 31, 31)); return; } /* raw texture */
+    if (!tex) { colW(RGB15(r >> 3, g >> 3, b >> 3)); return; }
+    if (code & 1) { colW(RGB15(31, 31, 31)); return; } /* raw texture */
     r >>= 2; g >>= 2; b >>= 2; /* 0x80 is neutral on the PlayStation */
-    glColor(RGB15(r > 31 ? 31 : r, g > 31 ? 31 : g, b > 31 ? 31 : b));
+    colW(RGB15(r > 31 ? 31 : r, g > 31 ? 31 : g, b > 31 ? 31 : b));
 }
 
 /* 2D primitives are translucent (alpha 30, so they never write depth), each with its own polygon
@@ -1633,7 +1668,7 @@ SR_ITCM static void natLit(const NatGrp *g, unsigned gi, unsigned cull, int hw)
                     unsigned j = nv == 4 ? order4[k] : k;
                     const int16_t *v = g->vtx + (nn[j] >> 16) * 4;
                     if (fx >= 2) colourT(0x808080u, ok, mode);
-                    else if (hw && !(mode & 1)) { if (!g_dsDry) GFX_NORMAL = nrmWord(g->nrm + (nn[j] & 0xFFFF) * 4); }
+                    else if (hw && !(mode & 1)) { if (!g_dsDry) { GFX_NORMAL = nrmWord(g->nrm + (nn[j] & 0xFFFF) * 4); s_lastCol = ~0u; } }
                     else colourT(ncGet(g, gi, nn[j] & 0xFFFF)->litw, ok, mode);
                     if (ok) xTex(((uv[j] & 0xFF) - s_uvOu) << s_uvSh, (((uv[j] >> 8) & 0xFF) - s_uvOv) << s_uvSh);
                     xVtx(v[0], v[1], v[2]);
