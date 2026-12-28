@@ -432,7 +432,10 @@ extern u8 sSpriteShapes[];
 /* An address inside a function that other code calls as if it were one:
  * the shared dispatchers jump to other stages' entry points, which in this
  * overlay land mid-function. */
-#if !defined(M2CTX) && !defined(PERMUTER)
+#if defined(HOST_BUILD) /* the DS port: an offset into compiled ARM code is not an entry point; these are never reached in this overlay, so a stub that returns 0 */
+#define FUNC_ALIAS(name, base, off) \
+    __asm__(".pushsection .text." #name ",\"ax\",%progbits\n.thumb\n.syntax unified\n.thumb_func\n.globl " #name "\n.type " #name ",%function\n" #name ":\n\tmovs r0, #0\n\tbx lr\n.popsection\n")
+#elif !defined(M2CTX) && !defined(PERMUTER)
 #define FUNC_ALIAS(name, base, off) \
     __asm__(".globl " #name "\n.set " #name ", " #base " + " #off "\n")
 #else
