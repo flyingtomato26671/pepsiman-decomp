@@ -171,7 +171,7 @@ unsigned g_litSt[2];        /* lit groups and polygons drawn this second */
 int g_dsNoLit;
 int g_dsFx;   /* 0 all effects, 1 no reflections, 2 no reflections and no lighting (L+R+DOWN) */
 int g_dsFine; /* L+R+UP: split the lit path (filter / bind / emit) */
-unsigned g_fine[8];
+unsigned g_fine[12];
 extern unsigned short gGameMode, gSubStep;
 /* the environment (reflection) layer is for the menu's can: not while racing (mode 14) nor in the scene with the character (mode 40, step 103) */
 static inline int envAllowed(void) { return gGameMode != 14 && !(gGameMode == 40 && gSubStep == 103); }
@@ -806,7 +806,7 @@ void dsGxDrawOt(const uint32_t *org, unsigned n)
         if (g_dsFine) LINE(22, "L f%u b%u e%u U f%u b%u e%u", g_fine[0] / 33513, g_fine[1] / 33513, g_fine[2] / 33513, g_fine[5] / 33513, g_fine[6] / 33513, g_fine[7] / 33513);
         if (g_dsFine) { LINE(21, "grp pl%u su%u nat %u lit %u", g_fine[3] / 33513, g_fine[4] / 33513, (g_prof[8] - lastP[8]) / 33513, (g_prof[10] - lastP[10]) / 33513); }
         else LINE(22, "bld %ums g%u w%u bk%u fx%d", (g_prof[11] - lastP[11]) / 33513, s_plBuilt, s_plWipes, g_bkSt[3], g_dsFx);
-        { unsigned q; for (q = 0; q < 8; q++) g_fine[q] = 0; }
+        { unsigned q; for (q = 0; q < 12; q++) g_fine[q] = 0; }
         s_plBuilt = s_plWipes = 0; g_bkSt[3] = 0;
         s_skyN = 0;
         LINE(23, "far %d cut %u bake%d %uK", g_dsFar, s_farCut, g_dsBake, g_bkSt[4]);
@@ -821,7 +821,8 @@ void dsGxDrawOt(const uint32_t *org, unsigned n)
         LINE(16, "tex hit %u pg %u pal %u", g_texSt[0], g_texSt[1], g_texSt[9]);
         LINE(17, "full %u budget %u nopal %u", g_texSt[2], g_texSt[3], g_texSt[4]);
         LINE(18, "evict %u inval %u x320 %u", g_texSt[5], g_texSt[6], g_texSt[8]);
-        LINE(19, "rect %u whole %u d>2 %u", g_texSt[10], g_texSt[11], g_texSt[7]);
+        if (g_dsFine) LINE(19, "GE fifo %u (of 256) tail %ums", g_fine[10] ? g_fine[9] / g_fine[10] : 0, g_fine[8] / 33513);
+        else LINE(19, "rect %u whole %u d>2 %u", g_texSt[10], g_texSt[11], g_texSt[7]);
 #undef LINE
         for (i = 0; i < 12; i++) g_texSt[i] = 0;
         for (i = 0; i < 6; i++) g_gsCnt[i] = 0;
@@ -1735,6 +1736,7 @@ SR_ITCM static void natDraw(int cx, int cy)
         int hw;
         unsigned ts = 0, fa = 0, fb = 0, fc = 0;
         if (s_natPolys >= s_natCap) break;
+        if (g_dsFine) { g_fine[9] += (GFX_STATUS >> 16) & 0x1FF; g_fine[10]++; } /* commands waiting in the geometry FIFO */
         s_fpl = 0;
         if (g_dsFine) {
             unsigned ta = dsProfNow(), pr = g_dsDry < 3 ? (unsigned)planeGroup(g) : 0;
@@ -1996,6 +1998,11 @@ void dsGxDrawOtImpl(const uint32_t *org, unsigned n)
         t = dsProfNow();
         natDraw(s_ofx, s_ofy);
         g_prof[8] += dsProfNow() - t;
+        if (g_dsFine) { /* how long the geometry engine keeps working after the CPU is done sending */
+            unsigned tw = dsProfNow();
+            while (GFX_STATUS & (1u << 27)) {}
+            g_fine[8] += dsProfNow() - tw;
+        }
         ortho2d();
         s_curTex = -2; s_curPg = s_curPl = -1;
         s_z = 4095; /* overlay: in front of the world */
