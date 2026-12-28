@@ -171,7 +171,7 @@ unsigned g_litSt[2];        /* lit groups and polygons drawn this second */
 int g_dsNoLit;
 int g_dsFx;   /* 0 all effects, 1 no reflections, 2 no reflections and no lighting (L+R+DOWN) */
 int g_dsFine; /* L+R+UP: split the lit path (filter / bind / emit) */
-unsigned g_fine[5];
+unsigned g_fine[8];
 extern unsigned short gGameMode, gSubStep;
 /* the environment (reflection) layer is for the menu's can: not while racing (mode 14) nor in the scene with the character (mode 40, step 103) */
 static inline int envAllowed(void) { return gGameMode != 14 && !(gGameMode == 40 && gSubStep == 103); }
@@ -803,10 +803,10 @@ void dsGxDrawOt(const uint32_t *org, unsigned n)
         LINE(11, "wait %u load %u disc %u", waitm, loadm, discm);
         LINE(12, "logic %u ms", tot > used ? tot - used : 0);
         LINE(21, "nat %u lit %u ms dry %d", (g_prof[8] - lastP[8]) / 33513, (g_prof[10] - lastP[10]) / 33513, g_dsDry);
-        if (g_dsFine) LINE(22, "fine f%u b%u e%u fx%d", g_fine[0] / 33513, g_fine[1] / 33513, g_fine[2] / 33513, g_dsFx);
+        if (g_dsFine) LINE(22, "L f%u b%u e%u U f%u b%u e%u", g_fine[0] / 33513, g_fine[1] / 33513, g_fine[2] / 33513, g_fine[5] / 33513, g_fine[6] / 33513, g_fine[7] / 33513);
         if (g_dsFine) { LINE(21, "grp pl%u su%u nat %u lit %u", g_fine[3] / 33513, g_fine[4] / 33513, (g_prof[8] - lastP[8]) / 33513, (g_prof[10] - lastP[10]) / 33513); }
         else LINE(22, "bld %ums g%u w%u bk%u fx%d", (g_prof[11] - lastP[11]) / 33513, s_plBuilt, s_plWipes, g_bkSt[3], g_dsFx);
-        g_fine[0] = g_fine[1] = g_fine[2] = g_fine[3] = g_fine[4] = 0;
+        { unsigned q; for (q = 0; q < 8; q++) g_fine[q] = 0; }
         s_plBuilt = s_plWipes = 0; g_bkSt[3] = 0;
         s_skyN = 0;
         LINE(23, "far %d cut %u bake%d %uK", g_dsFar, s_farCut, g_dsBake, g_bkSt[4]);
@@ -1733,10 +1733,10 @@ SR_ITCM static void natDraw(int cx, int cy)
         int texd = (mode & 4) != 0, gour = (mode & 0x10) != 0, trans = (mode & 2) != 0;
         m4x3 mv;
         int hw;
-        unsigned ts = 0;
+        unsigned ts = 0, fa = 0, fb = 0, fc = 0;
         if (s_natPolys >= s_natCap) break;
         s_fpl = 0;
-        if (g->kind && g_dsFine) {
+        if (g_dsFine) {
             unsigned ta = dsProfNow(), pr = g_dsDry < 3 ? (unsigned)planeGroup(g) : 0;
             g_fine[3] += dsProfNow() - ta; ts = dsProfNow();
             if (pr == 2) continue;
@@ -1755,11 +1755,11 @@ SR_ITCM static void natDraw(int cx, int cy)
             mxKind = 1 + hw; mxG = g;
         }
         cull = (flag & 2) ? POLY_CULL_NONE : g_dsNatCull == 0 ? POLY_CULL_FRONT : g_dsNatCull == 1 ? POLY_CULL_BACK : POLY_CULL_NONE;
+        if (g_dsFine) g_fine[4] += dsProfNow() - ts;
         if (g->kind) {
             unsigned t0, p0 = s_natPolys;
             if (g_dsNoLit) continue;
             t0 = dsProfNow();
-            if (g_dsFine) g_fine[4] += t0 - ts;
             natLit(g, gi, cull, hw);
             g_prof[10] += dsProfNow() - t0;
             g_litSt[0]++; g_litSt[1] += s_natPolys - p0;
@@ -1779,14 +1779,16 @@ SR_ITCM static void natDraw(int cx, int cy)
             idx += gour ? nv : 1;
             vi = w + idx;
             if (g_dsDry >= 3) continue;
+            if (g_dsFine) fa = dsProfNow();
             if (s_fpl) {
                 s_natSeen++;
-                if (planeCull(&s_fpl[i])) { s_natCulled++; continue; }
+                if (planeCull(&s_fpl[i])) { s_natCulled++; if (g_dsFine) g_fine[5] += dsProfNow() - fa; continue; }
             } else {
                 unsigned vn[4], q;
                 for (q = 0; q < nv; q++) vn[q] = (vi[q >> 1] >> ((q & 1) * 16)) & 0xFFFF;
-                if (!natKeep(g, gi, vn, nv, flag & 2)) continue;
+                if (!natKeep(g, gi, vn, nv, flag & 2)) { if (g_dsFine) g_fine[5] += dsProfNow() - fa; continue; }
             }
+            if (g_dsFine) { fb = dsProfNow(); g_fine[5] += fb - fa; }
             if (g_dsDry == 2) continue;
             if (texd) {
                 unsigned key = (w[2] >> 16) | ((w[1] >> 16) << 16);
@@ -1799,6 +1801,7 @@ SR_ITCM static void natDraw(int cx, int cy)
                     lastCell = (int)rect;
                 } else ok = 1;
             }
+            if (g_dsFine) { fc = dsProfNow(); g_fine[6] += fc - fb; }
             if (trans) {
                 if (inBegin) { xEnd(); inBegin = 0; }
                 glPolyFmt(POLY_ALPHA(16) | cull | POLY_ID(1 + (s_polyId++ % 62)));
@@ -1814,11 +1817,13 @@ SR_ITCM static void natDraw(int cx, int cy)
             }
             s_natPolys++;
             if (trans) { xEnd(); inBegin = 0; }
+            if (g_dsFine) g_fine[7] += dsProfNow() - fc;
         }
         if (inBegin) xEnd();
     }
 }
 
+static unsigned s_prev2d = ~0u;
 static unsigned count2d(const uint32_t *org, unsigned n)
 {
     const uint32_t *p = org + (n - 1);
@@ -1977,7 +1982,8 @@ void dsGxDrawOtImpl(const uint32_t *org, unsigned n)
     s_curTex = -2; s_curPg = s_curPl = -1;
     s_tp = 0;
     t = dsProfNow();
-    n2d = count2d(org, n);
+    if (s_prev2d == ~0u || (s_frameNo & 63) == 0) n2d = count2d(org, n); /* the exact count now and then */
+    else n2d = s_prev2d + 48;                                            /* otherwise last frame's drawn count and a margin */
     g_prof[6] += dsProfNow() - t;
     s_natCap = n2d >= 2040 ? 0 : 2040 - n2d;
 
@@ -1998,6 +2004,7 @@ void dsGxDrawOtImpl(const uint32_t *org, unsigned n)
         g_prof[7] += dsProfNow() - t;
     }
     g_dsNatStat[0] = s_natN; g_dsNatStat[1] = s_natPolys; g_dsNatStat[2] = s_prims; g_dsNatStat[4] = s_natCulled; g_dsNatStat[5] = s_natSeen;
+    s_prev2d = s_prims;
     s_natN = 0;
     STAGE(12);
     t = dsProfNow();
