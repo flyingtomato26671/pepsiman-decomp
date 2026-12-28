@@ -1145,6 +1145,9 @@ SR_ITCM static PSet *psGet(const NatGrp *g)
 
 /* 0: planes not usable (per-corner filter), 1: planes set up, 2: the whole group is out of view */
 static PSet *s_curPs;
+static int32_t s_xk[12]; /* the placement the next three were computed for */
+static int s_xv, s_xrot, s_xdet;
+static long long s_xLb;
 SR_ITCM static int planeGroup(const NatGrp *g)
 {
     PSet *ps;
@@ -1153,10 +1156,15 @@ SR_ITCM static int planeGroup(const NatGrp *g)
     s_fpl = 0;
     if (!g->n) return 0;
     if (!s_ps) { psInit(); if (!s_ps) return 0; } /* no heap: the per-corner filter */
-    for (i = 0; i < 9; i += 3) {
-        int q = g->r[i] * g->r[i] + g->r[i + 1] * g->r[i + 1] + g->r[i + 2] * g->r[i + 2];
-        if (q < 16450000 || q > 17100000) return 0; /* not a rotation (4096^2 = 16777216 +- 2 %) */
+    if (!s_xv || memcmp(g->r, s_xk, 48)) { /* a new placement: the rotation check, the determinant and the eye position follow it */
+        s_xrot = 1;
+        for (i = 0; i < 9; i += 3) {
+            int q = g->r[i] * g->r[i] + g->r[i + 1] * g->r[i + 1] + g->r[i + 2] * g->r[i + 2];
+            if (q < 16450000 || q > 17100000) s_xrot = 0; /* not a rotation (4096^2 = 16777216 +- 2 %) */
+        }
+        memcpy(s_xk, g->r, 48); s_xv = 1; s_xdet = 0;
     }
+    if (!s_xrot) return 0;
     ps = psGet(g);
     if (ps->off < 0) return 0;
     rad = ps->rad;
@@ -1175,14 +1183,18 @@ SR_ITCM static int planeGroup(const NatGrp *g)
         s_natSeen += g->n; s_natCulled += g->n; s_farCut++;
         return 2;
     }
-    det = (long long)g->r[0] * ((long long)g->r[4] * g->r[8] - (long long)g->r[5] * g->r[7])
-        - (long long)g->r[1] * ((long long)g->r[3] * g->r[8] - (long long)g->r[5] * g->r[6])
-        + (long long)g->r[2] * ((long long)g->r[3] * g->r[7] - (long long)g->r[4] * g->r[6]);
-    s_psgn = det < 0 ? -1 : 1;
-    s_pe[0] = -((g->r[0] * tx + g->r[3] * ty + g->r[6] * tz) >> 12);
-    s_pe[1] = -((g->r[1] * tx + g->r[4] * ty + g->r[7] * tz) >> 12);
-    s_pe[2] = -((g->r[2] * tx + g->r[5] * ty + g->r[8] * tz) >> 12);
-    L = (long long)(tx < 0 ? -tx : tx) + (ty < 0 ? -ty : ty) + (tz < 0 ? -tz : tz) + rad;
+    if (!s_xdet) {
+        det = (long long)g->r[0] * ((long long)g->r[4] * g->r[8] - (long long)g->r[5] * g->r[7])
+            - (long long)g->r[1] * ((long long)g->r[3] * g->r[8] - (long long)g->r[5] * g->r[6])
+            + (long long)g->r[2] * ((long long)g->r[3] * g->r[7] - (long long)g->r[4] * g->r[6]);
+        s_psgn = det < 0 ? -1 : 1;
+        s_pe[0] = -((g->r[0] * tx + g->r[3] * ty + g->r[6] * tz) >> 12);
+        s_pe[1] = -((g->r[1] * tx + g->r[4] * ty + g->r[7] * tz) >> 12);
+        s_pe[2] = -((g->r[2] * tx + g->r[5] * ty + g->r[8] * tz) >> 12);
+        s_xLb = (long long)(tx < 0 ? -tx : tx) + (ty < 0 ? -ty : ty) + (tz < 0 ? -tz : tz);
+        s_xdet = 1;
+    }
+    L = s_xLb + rad;
     s_pmarg = 128 * L + 4096;
     s_pmode = ((g->hdr >> 16) & 2) ? 2 : g_dsNatCull == 0 ? 0 : g_dsNatCull == 1 ? 1 : 2;
     s_fpl = &s_planes[ps->off];
@@ -1711,7 +1723,8 @@ SR_ITCM static void natDraw(int cx, int cy)
 {
     static const uint8_t order4[4] = {0, 1, 3, 2};
     unsigned gi;
-    int lastH = -1, lastCell = -2;
+    int lastH = -1, lastCell = -2, mxKind = 0;
+    const NatGrp *mxG = 0;
     unsigned lastKey = ~0u;
     for (gi = 0; gi < s_natN; gi++) {
         const NatGrp *g = &s_nat[gi];
@@ -1729,12 +1742,18 @@ SR_ITCM static void natDraw(int cx, int cy)
             if (pr == 2) continue;
         } else if (g_dsDry < 3 && planeGroup(g) == 2) continue;
         if (g->h != lastH) { natProj(g->h, cx, cy); lastH = g->h; }
-        mv.m[0] = g->r[0] * 16; mv.m[1] = g->r[3] * 16; mv.m[2] = g->r[6] * 16;
-        mv.m[3] = g->r[1] * 16; mv.m[4] = g->r[4] * 16; mv.m[5] = g->r[7] * 16;
-        mv.m[6] = g->r[2] * 16; mv.m[7] = g->r[5] * 16; mv.m[8] = g->r[8] * 16;
-        mv.m[9] = g->t[0] * 16; mv.m[10] = g->t[1] * 16; mv.m[11] = g->t[2] * 16;
-        if (g->kind && g_dsHwLit && !g_dsNoLit && !g_dsDry && g_dsFx < 2) hw = 1; else { hw = 0; glLoadMatrix4x3(&mv); }
-        if (hw) hwLightSetup(g, &mv);
+        hw = g->kind && g_dsHwLit && !g_dsNoLit && !g_dsDry && g_dsFx < 2;
+        /* consecutive groups of one object share the placement (and the lights): the matrices stay loaded */
+        if (mxKind == 1 + hw && mxG->h == g->h && !memcmp(g->r, mxG->r, 48) && (!hw || !memcmp(g->llm, mxG->llm, 96))) {
+            /* nothing to load */
+        } else {
+            mv.m[0] = g->r[0] * 16; mv.m[1] = g->r[3] * 16; mv.m[2] = g->r[6] * 16;
+            mv.m[3] = g->r[1] * 16; mv.m[4] = g->r[4] * 16; mv.m[5] = g->r[7] * 16;
+            mv.m[6] = g->r[2] * 16; mv.m[7] = g->r[5] * 16; mv.m[8] = g->r[8] * 16;
+            mv.m[9] = g->t[0] * 16; mv.m[10] = g->t[1] * 16; mv.m[11] = g->t[2] * 16;
+            if (hw) hwLightSetup(g, &mv); else glLoadMatrix4x3(&mv);
+            mxKind = 1 + hw; mxG = g;
+        }
         cull = (flag & 2) ? POLY_CULL_NONE : g_dsNatCull == 0 ? POLY_CULL_FRONT : g_dsNatCull == 1 ? POLY_CULL_BACK : POLY_CULL_NONE;
         if (g->kind) {
             unsigned t0, p0 = s_natPolys;
